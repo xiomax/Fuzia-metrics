@@ -14,6 +14,28 @@ const TEXT_DIM = "#8A8A8A";
 const OK = "#2FD48F";
 const WARN = "#F5B93B";
 
+// Tipografía (Google Fonts cargadas en index.html)
+const FONT_DISPLAY = "'Barlow Condensed', 'Helvetica Neue', Arial, sans-serif";  // titulares, labels large
+const FONT_BODY = "'Inter', 'Neue Haas Grotesk', 'Helvetica Neue', Arial, sans-serif";  // prosa, form
+const FONT_MONO = "'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace";  // números, telemetría
+
+// Paleta por categoría — cada categoría tiene un acento propio,
+// aparece como stripe a la izquierda de la card y en pequeños detalles.
+// El rojo FUZIA queda como color de marca global; las categorías
+// suman una segunda capa de lectura por color.
+const CATEGORY_COLORS = {
+  "Portfolio / Ventas": "#06F1E5",   // turquesa tech (de la paleta FUZIA)
+  "Marca / Cliente": "#FF3B1F",       // rojo FUZIA
+  "Social Content": "#FF3B8F",        // magenta social
+  "Sandbox": "#35FE21",               // verde slime (color oficial SNDBX)
+  "Interno": "#7C88A6",               // acero neutro
+  "Otro": "#8A8A8A",                  // gris cálido
+};
+
+function categoryColor(cat) {
+  return CATEGORY_COLORS[cat] || TEXT_DIM;
+}
+
 const USERS = ["Matt", "Juli"];
 
 // Tipos de pieza (reemplaza el viejo mode video/image)
@@ -28,6 +50,7 @@ const CATEGORIES = ["Portfolio / Ventas", "Marca / Cliente", "Social Content", "
 
 // Grupos de tags (semillas — los usuarios pueden agregar tags nuevos al vuelo)
 const TAG_GROUP_DEFS = [
+  { key: "client", label: "Cliente", seeds: [], icon: "🎯" },
   { key: "content-type", label: "Tipo de contenido", seeds: ["Orgánico", "Pauta", "UGC", "Behind the scenes", "Producto", "Testimonial"] },
   { key: "vertical", label: "Vertical / estética", seeds: ["Moda", "Beauty", "Tech", "Lifestyle", "Deporte", "Automotive", "Food", "Farma", "Fintech"] },
   { key: "discipline", label: "Disciplina", seeds: ["CGI", "IA Generativa", "Modelado 3D", "Animación 2D", "Motion", "Live action", "Tipografía", "VFX / Composición"] },
@@ -82,6 +105,26 @@ function qualitativeLabel(v) {
   if (v >= 60) return { text: "Bueno", color: OK };
   if (v >= 40) return { text: "Regular", color: WARN };
   return { text: "No bueno", color: ACCENT };
+}
+
+// Anima un valor de 0 hasta target con easeOut
+function useCountUp(target, duration = 900) {
+  const [value, setValue] = useState(0);
+  useEffect(() => {
+    if (target == null) { setValue(0); return; }
+    let raf;
+    const start = performance.now();
+    const from = 0;
+    const tick = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setValue(Math.round(from + (target - from) * eased));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, duration]);
+  return value;
 }
 
 function scoreColor(v) {
@@ -425,7 +468,7 @@ function SegmentBar({ value, segments = 24, color, height = 10, gap = 2 }) {
         <div key={i} style={{
           flex: 1, height,
           background: i < filled ? barColor : BORDER,
-          transition: "background .25s ease",
+          transition: `background .45s cubic-bezier(0.19, 1, 0.22, 1) ${i * 15}ms`,
         }} />
       ))}
     </div>
@@ -446,20 +489,23 @@ function IconBadge({ icon: Icon, size = 30, invert = false }) {
 
 function TelemetryCard({ label, value, unit, icon, barValue, hint, valueColor }) {
   const numColor = valueColor || scoreColor(barValue ?? value);
+  const isNumeric = typeof value === "number";
+  const animated = useCountUp(isNumeric ? value : 0);
+  const display = isNumeric ? animated : value;
   return (
     <div style={{
       background: SURFACE, border: `1px solid ${BORDER}`, padding: "18px 20px 20px",
       display: "flex", flexDirection: "column", gap: 14, minHeight: 138,
     }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-        <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", opacity: 0.6, textTransform: "uppercase" }}>{label}</div>
+        <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.65 }}>{label}</div>
         {icon && <IconBadge icon={icon} />}
       </div>
-      <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 0.95, color: numColor, letterSpacing: "-0.02em" }}>
-        {value}{unit && <span style={{ fontSize: 22, opacity: 0.55, marginLeft: 2 }}>{unit}</span>}
+      <div className="fz-num" style={{ fontSize: 46, fontWeight: 700, lineHeight: 0.95, color: numColor }}>
+        {display}{unit && <span style={{ fontSize: 20, opacity: 0.55, marginLeft: 2, fontFamily: FONT_DISPLAY }}>{unit}</span>}
       </div>
       {barValue != null && <SegmentBar value={barValue} color={numColor} />}
-      {hint && <div style={{ fontSize: 10, opacity: 0.5, letterSpacing: "0.08em", textTransform: "uppercase" }}>{hint}</div>}
+      {hint && <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55 }}>{hint}</div>}
     </div>
   );
 }
@@ -532,6 +578,9 @@ export default function FuziaMetrics() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [editingId, setEditingId] = useState(null);
+  const [preflightMode, setPreflightMode] = useState(false);
+  const [versioningOf, setVersioningOf] = useState(null); // id de la pieza anterior si estamos analizando una nueva versión
+  const [compareId, setCompareId] = useState(null);        // id de la pieza vieja para comparar con la activa
 
   // Load current user & entries
   useEffect(() => {
@@ -687,10 +736,11 @@ export default function FuziaMetrics() {
         setProgress({ step: "Enviando a Claude para evaluación…", pct: 0.9 });
       } else {
         // Ruta video: pipeline completo (frames + audio + cortes)
-        setProgress({ step: "Extrayendo frames del video…", pct: 0 });
-        const numFrames = Math.min(10, Math.max(6, Math.floor((videoMeta?.duration || 30) / 8)));
+        // En pre-flight solo extraemos 4 frames y skipeamos audio/cortes para ganar tiempo
+        setProgress({ step: preflightMode ? "Extrayendo 4 frames clave…" : "Extrayendo frames del video…", pct: 0 });
+        const numFrames = preflightMode ? 4 : Math.min(10, Math.max(6, Math.floor((videoMeta?.duration || 30) / 8)));
         const extracted = await extractFramesFromVideo(videoFile, numFrames, (p) =>
-          setProgress({ step: "Extrayendo frames del video…", pct: p * 0.30 })
+          setProgress({ step: preflightMode ? "Extrayendo 4 frames clave…" : "Extrayendo frames del video…", pct: p * (preflightMode ? 0.6 : 0.30) })
         );
 
         if (!extracted.ok) {
@@ -700,27 +750,29 @@ export default function FuziaMetrics() {
         framesForClaude = extracted.frames.map(f => ({ ...f, mediaType: "image/jpeg" }));
         thumb = `data:image/jpeg;base64,${extracted.frames[0]?.base64}`;
 
-        setProgress({ step: "Analizando música y audio…", pct: 0.35 });
-        audio = await analyzeAudioFromFile(videoFile);
-        if (!audio.ok) {
-          runWarnings.push("Audio: " + audio.error + ". El análisis sigue sin datos de música.");
-          audio = null;
+        if (!preflightMode) {
+          setProgress({ step: "Analizando música y audio…", pct: 0.35 });
+          audio = await analyzeAudioFromFile(videoFile);
+          if (!audio.ok) {
+            runWarnings.push("Audio: " + audio.error + ". El análisis sigue sin datos de música.");
+            audio = null;
+          }
+
+          setProgress({ step: "Detectando cortes del video…", pct: 0.5 });
+          cuts = await detectCuts(videoFile, 4, (p) =>
+            setProgress({ step: "Detectando cortes del video…", pct: 0.5 + p * 0.35 })
+          );
+          if (!cuts.ok) {
+            runWarnings.push("Cortes: " + cuts.error + ".");
+            cuts = null;
+          }
+
+          if (audio?.onsets && cuts?.cutTimes) {
+            syncRatio = computeSyncRatio(cuts.cutTimes, audio.onsets, 200);
+          }
         }
 
-        setProgress({ step: "Detectando cortes del video…", pct: 0.5 });
-        cuts = await detectCuts(videoFile, 4, (p) =>
-          setProgress({ step: "Detectando cortes del video…", pct: 0.5 + p * 0.35 })
-        );
-        if (!cuts.ok) {
-          runWarnings.push("Cortes: " + cuts.error + ".");
-          cuts = null;
-        }
-
-        if (audio?.onsets && cuts?.cutTimes) {
-          syncRatio = computeSyncRatio(cuts.cutTimes, audio.onsets, 200);
-        }
-
-        setProgress({ step: "Enviando a Claude para evaluación…", pct: 0.9 });
+        setProgress({ step: preflightMode ? "Consultando el veredicto…" : "Enviando a Claude para evaluación…", pct: 0.9 });
       }
 
       const fmt = pieceType === "graphic" ? graphicMeta?.format : videoMeta?.format;
@@ -753,7 +805,25 @@ FORMATO DE LA PIEZA GRÁFICA:
         ? "TAGS: " + tags.map(t => `${t.value} (${TAG_GROUP_DEFS.find(g => g.key === t.group)?.label || t.group})`).join(", ")
         : "TAGS: (sin tags)";
 
-      const systemPrompt = `Sos un panel de evaluación profesional de piezas ${isGraphic ? "gráficas (imágenes estáticas: posters, key visuals, posts, thumbnails, gráfica de campaña)" : "audiovisuales"} para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
+      const systemPrompt = preflightMode ? `Sos un editor senior haciendo un check rápido de pre-publicación de una pieza ${isGraphic ? "gráfica" : "audiovisual"} de FUZIA. Tenés 10 segundos: tu única tarea es dar un veredicto claro para ayudar a decidir si publicar YA, revisar antes, o no publicar así.
+
+Analizá ${isGraphic ? "la imagen provista" : "los frames del video"} y devolvé SOLO este JSON, sin texto extra:
+
+{
+  "verdict": "GO" | "REVISAR" | "NO_PUBLICAR",
+  "confidence": <0-100>,
+  "one_liner": "<1 frase corta, tono directo argentino, con el porqué del veredicto>",
+  "goEs": ["<1-3 razones cortas por las que ESTÁ para publicar>"],
+  "noGoEs": ["<1-3 razones cortas por las que NO está / debería revisarse>"],
+  "quickFix": "<si es REVISAR, 1 frase con el cambio más chico que la haría GO. Si es GO o NO_PUBLICAR, poné null>"
+}
+
+Reglas para el veredicto:
+- GO: pieza sólida, sin problemas evidentes de craft/hook/mensaje. Publicaría hoy mismo.
+- REVISAR: algo puntual la baja de nivel, pero es arreglable rápido.
+- NO_PUBLICAR: problema estructural — hook muerto, mensaje confuso, craft por debajo del estándar del estudio.
+
+Sé exigente. FUZIA compite con Foreal y estudios de primer nivel, no con freelancers cualquiera. La vara es alta.` : `Sos un panel de evaluación profesional de piezas ${isGraphic ? "gráficas (imágenes estáticas: posters, key visuals, posts, thumbnails, gráfica de campaña)" : "audiovisuales"} para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
 
 ${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craft/composición y originalidad por sobre métricas de conversión.` : ""}
 
@@ -829,6 +899,8 @@ Sé exigente. No infles scores.`;
         author: currentUser,
         format: fmt || null,
         videoUrl,
+        preflightOnly: preflightMode || false,
+        versionOf: versioningOf || null,
         technical: pieceType === "video" ? {
           bpm: audio?.bpm, syncRatio, cutCount: cuts?.cutTimes?.length,
           dynamicRange: audio?.dynamicRange, tailSilent: audio?.tailSilent,
@@ -844,6 +916,8 @@ Sé exigente. No infles scores.`;
       setActiveId(entry.id);
       setView("detail");
       resetForm();
+      setPreflightMode(false);
+      setVersioningOf(null);
     } catch (e) {
       setError(e.message || "No se pudo completar el análisis.");
       setWarnings(runWarnings);
@@ -951,7 +1025,7 @@ Sé exigente. No infles scores.`;
   // ---------- USER SELECT SCREEN ----------
   if (loaded && !currentUser) {
     return (
-      <div style={{ minHeight: "100vh", background: BG, color: TEXT, fontFamily: "'Neue Haas Grotesk','Helvetica Neue',Arial,sans-serif", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div style={{ minHeight: "100vh", background: BG, color: TEXT, fontFamily: FONT_BODY, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
         <div style={{ maxWidth: 380, width: "100%", textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><FuziaLogo size={40} /></div>
           <div style={{ fontSize: 11, letterSpacing: "0.2em", opacity: 0.5, marginBottom: 4 }}>FUZIA STUDIO</div>
@@ -975,34 +1049,57 @@ Sé exigente. No infles scores.`;
   }
 
   return (
-    <div style={{ minHeight: "100vh", background: BG, color: TEXT, fontFamily: "'Neue Haas Grotesk','Helvetica Neue',Arial,sans-serif" }}>
+    <div style={{ minHeight: "100vh", background: BG, color: TEXT, fontFamily: FONT_BODY }}>
       <style>{`
         * { box-sizing: border-box; }
         body { background: ${BG}; }
-        .fz-btn { background: ${ACCENT}; color: #fff; border: none; padding: 12px 20px; font-weight: 700; font-size: 13px; letter-spacing: 0.03em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: opacity .15s; }
-        .fz-btn:hover:not(:disabled) { opacity: .85; }
+        .fz-btn { background: ${ACCENT}; color: #fff; border: none; padding: 12px 20px; font-weight: 700; font-size: 13px; letter-spacing: 0.03em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: opacity .15s, transform .1s; font-family: ${FONT_DISPLAY}; }
+        .fz-btn:hover:not(:disabled) { opacity: .88; }
+        .fz-btn:active:not(:disabled) { transform: translateY(1px); }
         .fz-btn:disabled { opacity: .4; cursor: not-allowed; }
-        .fz-btn:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 3px; }
+        .fz-btn:focus-visible, button:focus-visible, a:focus-visible, [role=button]:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 3px; }
+        input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 1px solid ${ACCENT}; outline-offset: 2px; }
         .fz-btn-ghost { background: transparent; color: ${TEXT}; border: 1px solid ${BORDER}; }
         .fz-btn-ghost:hover:not(:disabled) { border-color: ${TEXT}; opacity: 1; }
         .fz-input { width: 100%; border: none; border-bottom: 1px solid ${BORDER}; background: transparent; padding: 10px 2px; font-size: 15px; color: ${TEXT}; font-family: inherit; }
         .fz-input:focus { outline: none; border-color: ${ACCENT}; }
         .fz-input option { background: ${SURFACE}; color: ${TEXT}; }
-        .fz-card { background: ${SURFACE}; border: 1px solid ${BORDER}; }
-        .fz-tab { flex: 1; padding: 11px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; background: transparent; border: 1px solid ${BORDER}; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; color: ${TEXT_DIM}; transition: all .15s; }
+        .fz-card { background: ${SURFACE}; border: 1px solid ${BORDER}; transition: border-color .18s, transform .15s; }
+        .fz-tab { flex: 1; padding: 11px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; background: transparent; border: 1px solid ${BORDER}; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; color: ${TEXT_DIM}; transition: all .15s; font-family: ${FONT_DISPLAY}; }
         .fz-tab:hover { color: ${TEXT}; border-color: ${TEXT_DIM}; }
         .fz-tab.active { background: ${ACCENT}; color: #fff; border-color: ${ACCENT}; }
         .fz-drop { border: 1.5px dashed ${BORDER}; background: ${SURFACE}; transition: all .15s; }
         .fz-drop:hover, .fz-drop.over { border-color: ${ACCENT}; background: ${SURFACE_2}; }
-        .fz-entry:hover { border-color: ${ACCENT}; }
+        .fz-entry { animation: fzslidein .35s cubic-bezier(0.19, 1, 0.22, 1); }
+        .fz-entry:hover { border-color: ${ACCENT}; transform: translateY(-2px); }
+        .fz-view-enter { animation: fzfadein .35s ease-out; }
+        .fz-num { font-family: ${FONT_MONO}; letter-spacing: -0.03em; font-feature-settings: "tnum" 1; }
+        .fz-eyebrow { font-family: ${FONT_DISPLAY}; letter-spacing: 0.15em; text-transform: uppercase; font-weight: 700; }
+        .fz-cat-stripe { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
         @keyframes fzspin { to { transform: rotate(360deg); } }
+        @keyframes fzslidein { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes fzfadein { from { opacity: 0; } to { opacity: 1; } }
         .fz-spin { animation: fzspin 1s linear infinite; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: ${BG}; }
         ::-webkit-scrollbar-thumb { background: ${BORDER}; }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+        }
         @media (max-width: 900px) {
           .fz-two-col { grid-template-columns: 1fr !important; }
         }
+        /* PRINT — para "Exportar PDF" desde el navegador */
+        @media print {
+          body { background: #fff !important; color: #000 !important; }
+          .fz-noprint { display: none !important; }
+          .fz-card { border-color: #ddd !important; background: #fff !important; box-shadow: none !important; }
+          video, audio { display: none !important; }
+          .fz-print-only { display: block !important; }
+          header, aside, footer { display: none !important; }
+          * { color: #111 !important; background-image: none !important; }
+        }
+        .fz-print-only { display: none; }
       `}</style>
 
       {/* HEADER */}
@@ -1020,7 +1117,7 @@ Sé exigente. No infles scores.`;
             <div style={{ fontSize: 10, letterSpacing: "0.2em", opacity: 0.5, fontWeight: 700 }}>FUZIA STUDIO</div>
             <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 8 }}>
               Panel de Métricas
-              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.5</span>
+              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.6</span>
             </div>
           </div>
         </div>
@@ -1122,19 +1219,20 @@ Sé exigente. No infles scores.`;
                     };
                     return (
                     <button key={e.id} onClick={clickCard} className="fz-card fz-entry"
-                      style={{ textAlign: "left", cursor: "pointer", color: TEXT, transition: "border-color .15s", padding: 0, display: "flex", flexDirection: "column", position: "relative", borderColor: isSel ? ACCENT : undefined }}>
+                      style={{ textAlign: "left", cursor: "pointer", color: TEXT, transition: "border-color .15s, transform .15s", padding: 0, display: "flex", flexDirection: "column", position: "relative", borderColor: isSel ? ACCENT : undefined }}>
+                      <div className="fz-cat-stripe" style={{ background: categoryColor(e.category) }} />
                       {selectionMode && (
                         <div style={{ position: "absolute", top: 10, left: 10, zIndex: 2 }}>
                           {isSel ? <CheckSquare size={22} color={ACCENT} fill={ACCENT + "20"} /> : <Square size={22} color={TEXT_DIM} />}
                         </div>
                       )}
-                      <div style={{ display: "flex", gap: 14, padding: 14, alignItems: "flex-start" }}>
+                      <div style={{ display: "flex", gap: 14, padding: "14px 14px 14px 20px", alignItems: "flex-start" }}>
                         {e.thumb ? <img src={e.thumb} alt="" style={{ width: 76, height: 76, objectFit: "cover", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }} />
                           : <div style={{ width: 76, height: 76, background: SURFACE_2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }}><Film size={22} color={TEXT_DIM} /></div>}
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}</div>
-                          <div style={{ fontSize: 10, opacity: 0.5, marginTop: 4, letterSpacing: "0.05em", textTransform: "uppercase" }}>
-                            {e.category}
+                          <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}{e.versionOf && <span style={{ fontSize: 10, opacity: 0.6, marginLeft: 6, fontFamily: FONT_MONO, color: OK }}>v2+</span>}</div>
+                          <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginTop: 4 }}>
+                            <span style={{ color: categoryColor(e.category) }}>{e.category}</span>
                             {e.duration ? ` · ${Math.round(e.duration)}s` : ""}
                             {e.technical?.bpm ? ` · ${e.technical.bpm}bpm` : ""}
                           </div>
@@ -1145,15 +1243,15 @@ Sé exigente. No infles scores.`;
                             {(e.tags || []).slice(0, 2).map((tg, i) => (
                               <span key={i} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, fontSize: 9, padding: "2px 5px", opacity: 0.75 }}>{tg.value}</span>
                             ))}
-                            <span style={{ fontSize: 9, opacity: 0.45, textTransform: "uppercase", letterSpacing: "0.08em" }}>por {e.author || "?"}</span>
+                            <span className="fz-eyebrow" style={{ fontSize: 9, opacity: 0.45 }}>por {e.author || "?"}</span>
                           </div>
                         </div>
                         <div style={{ textAlign: "right", flexShrink: 0 }}>
-                          <div style={{ fontSize: 30, fontWeight: 800, color: scoreColor(e.overallIndex), lineHeight: 1, letterSpacing: "-0.02em" }}>{e.overallIndex}</div>
-                          <div style={{ fontSize: 8, opacity: 0.5, letterSpacing: "0.1em", marginTop: 3 }}>ÍNDICE</div>
+                          <div className="fz-num" style={{ fontSize: 32, fontWeight: 700, color: scoreColor(e.overallIndex), lineHeight: 1 }}>{e.overallIndex}</div>
+                          <div className="fz-eyebrow" style={{ fontSize: 8, opacity: 0.5, marginTop: 3 }}>ÍNDICE</div>
                         </div>
                       </div>
-                      <div style={{ padding: "0 14px 14px" }}>
+                      <div style={{ padding: "0 14px 14px 20px" }}>
                         <SegmentBar value={e.overallIndex} segments={26} height={5} />
                       </div>
                     </button>
@@ -1175,7 +1273,17 @@ Sé exigente. No infles scores.`;
             <div className="fz-two-col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 32 }}>
               {/* LEFT: metadata */}
               <div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
+                {versioningOf && (
+                  <div style={{ marginBottom: 18, padding: "12px 14px", background: `${OK}15`, border: `1px solid ${OK}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                    <div style={{ fontSize: 12 }}>
+                      <span className="fz-eyebrow" style={{ color: OK, fontSize: 10, marginRight: 6 }}>NUEVA VERSIÓN</span>
+                      de "<strong>{entries.find(e => e.id === versioningOf)?.title || "pieza anterior"}</strong>". Cuando termine, vas a poder comparar.
+                    </div>
+                    <button onClick={() => setVersioningOf(null)} style={{ background: "transparent", border: "none", color: TEXT_DIM, cursor: "pointer" }}><X size={16} /></button>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", gap: 8, marginBottom: 18 }}>
                   {PIECE_TYPES.map(pt => {
                     const Icon = pt.icon;
                     const isActive = pieceType === pt.key;
@@ -1193,6 +1301,30 @@ Sé exigente. No infles scores.`;
                     );
                   })}
                 </div>
+
+                {/* Toggle Pre-flight vs Análisis completo */}
+                <div style={{ display: "flex", gap: 0, marginBottom: 22, border: `1px solid ${BORDER}` }}>
+                  <button
+                    onClick={() => setPreflightMode(false)}
+                    className="fz-tab"
+                    style={{ flex: 1, borderColor: "transparent", background: !preflightMode ? SURFACE_2 : "transparent", color: !preflightMode ? TEXT : TEXT_DIM, borderRight: `1px solid ${BORDER}` }}
+                  >
+                    Análisis completo
+                  </button>
+                  <button
+                    onClick={() => setPreflightMode(true)}
+                    className="fz-tab"
+                    style={{ flex: 1, borderColor: "transparent", background: preflightMode ? SURFACE_2 : "transparent", color: preflightMode ? WARN : TEXT_DIM }}
+                    title="Rápido: solo veredicto GO / REVISAR / NO"
+                  >
+                    <Zap size={13} /> Pre-flight
+                  </button>
+                </div>
+                {preflightMode && (
+                  <div style={{ marginTop: -14, marginBottom: 22, fontSize: 11, opacity: 0.55, lineHeight: 1.4 }}>
+                    Modo rápido: solo veredicto <strong style={{ color: OK }}>GO</strong> / <strong style={{ color: WARN }}>REVISAR</strong> / <strong style={{ color: ACCENT }}>NO PUBLICAR</strong>. Salta el análisis de audio y cortes, gasta menos crédito.
+                  </div>
+                )}
 
                 <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>TÍTULO</label>
                 <input className="fz-input" style={{ marginBottom: 20 }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="ej. Showreel FUZIA v3" />
@@ -1345,7 +1477,19 @@ Sé exigente. No infles scores.`;
 
         {/* DETAIL */}
         {view === "detail" && active && (
-          <DetailView active={active} deleteEntry={deleteEntry} updateEntry={updateEntry} tagRegistry={tagRegistry || {}} onAddTagValue={addNewTagValue} onBack={() => { setView("dashboard"); setActiveId(null); }} />
+          <DetailView active={active} entries={entries} deleteEntry={deleteEntry} updateEntry={updateEntry} tagRegistry={tagRegistry || {}} onAddTagValue={addNewTagValue}
+            onNewVersion={() => {
+              setVersioningOf(active.id);
+              setTitle(active.title.replace(/\s*v\d+(\.\d+)?$/, "") + " · nueva versión");
+              setCategory(active.category);
+              setNotes(active.notes || "");
+              setTags(active.tags || []);
+              setPieceType(active.pieceType || "video");
+              setView("new");
+            }}
+            onCompareWithPrevious={(previousId) => { setActiveId(active.id); setCompareId(previousId); setView("compare"); }}
+            onOpenEntry={(id) => setActiveId(id)}
+            onBack={() => { setView("dashboard"); setActiveId(null); }} />
         )}
 
         {view === "studio" && (
@@ -1353,6 +1497,23 @@ Sé exigente. No infles scores.`;
             entries={entries}
             onBack={() => setView("dashboard")}
             onOpenEntry={(id) => { setActiveId(id); setView("detail"); }}
+          />
+        )}
+
+        {view === "compare" && active && compareId && (
+          <CompareView
+            newer={active}
+            older={entries.find(e => e.id === compareId)}
+            onBack={() => { setView("detail"); setCompareId(null); }}
+            onOpenEntry={(id) => { setActiveId(id); setView("detail"); setCompareId(null); }}
+          />
+        )}
+
+        {view === "compare" && active && compareId && (
+          <CompareView
+            newer={active}
+            older={entries.find(e => e.id === compareId)}
+            onBack={() => { setView("detail"); setCompareId(null); }}
           />
         )}
       </main>
@@ -1414,7 +1575,7 @@ const ADVICE_AREA_LABEL = {
   tecnica_visual: "Técnica visual",
 };
 
-function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagValue, onBack }) {
+function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, onAddTagValue, onNewVersion, onCompareWithPrevious, onOpenEntry, onBack }) {
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(active.title);
   const [editCategory, setEditCategory] = useState(active.category);
@@ -1456,29 +1617,70 @@ function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagVal
 
   const t = active.technical;
   const isGraphic = active.pieceType === "graphic" || active.mode === "graphic";
+  const isPreflight = !!active.preflightOnly;
+  const previousVersion = active.versionOf ? entries.find(e => e.id === active.versionOf) : null;
   const avgRetention = active.retentionCurve?.length
     ? Math.round(active.retentionCurve.reduce((a, b) => a + b.retention, 0) / active.retentionCurve.length)
     : null;
   const qualLabel = qualitativeLabel(active.overallIndex);
   const isSandbox = active.category === "Sandbox";
+  const catColor = categoryColor(active.category);
   const metricsToShow = isGraphic ? METRIC_KEYS_GRAPHIC : METRIC_KEYS;
   const additionalToShow = isGraphic ? ADDITIONAL_METRICS_GRAPHIC : ADDITIONAL_METRICS_VIDEO;
 
   const prioritario = (active.advice || []).filter(a => a.priority === "prioritario");
   const puedeZafar = (active.advice || []).filter(a => a.priority === "puede_zafar");
 
+  const printPDF = () => {
+    window.print();
+  };
+
   return (
-    <div>
-      <button className="fz-btn-ghost fz-btn" style={{ marginBottom: 22 }} onClick={onBack}>Volver</button>
+    <div className="fz-view-enter">
+      {/* Print header — solo visible al imprimir */}
+      <div className="fz-print-only" style={{ marginBottom: 20, borderBottom: `2px solid #111`, paddingBottom: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <FuziaLogo size={32} color="#111" />
+          <div>
+            <div style={{ fontSize: 10, letterSpacing: "0.2em", opacity: 0.6 }}>FUZIA STUDIO · Reporte de análisis</div>
+            <div style={{ fontSize: 20, fontWeight: 800 }}>{active.title}</div>
+            <div style={{ fontSize: 11, opacity: 0.7, marginTop: 3 }}>
+              {new Date(active.createdAt).toLocaleDateString("es-AR", { year: 'numeric', month: 'long', day: 'numeric' })}
+              {" · "}Por {active.author || "?"}{" · "}{active.category}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="fz-noprint" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 22 }}>
+        <button className="fz-btn-ghost fz-btn" onClick={onBack}>Volver</button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {previousVersion && (
+            <button className="fz-btn-ghost fz-btn" onClick={() => onCompareWithPrevious(previousVersion.id)} title={`Comparar con "${previousVersion.title}"`}>
+              <ArrowUpDown size={13} /> Comparar con anterior
+            </button>
+          )}
+          {!isPreflight && (
+            <button className="fz-btn-ghost fz-btn" onClick={onNewVersion} title="Analizar una nueva versión de esta pieza">
+              <Plus size={13} /> Nueva versión
+            </button>
+          )}
+          <button className="fz-btn-ghost fz-btn" onClick={printPDF} title="Guardar como PDF desde el navegador">
+            Exportar PDF
+          </button>
+        </div>
+      </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4, gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           {!editing ? (
             <>
               <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.05em" }}>
-                {active.category} · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
+                <span style={{ color: catColor }}>{active.category}</span> · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
+                {isPreflight && <span style={{ marginLeft: 8, color: WARN, fontFamily: FONT_MONO }}>· PRE-FLIGHT</span>}
+                {previousVersion && <span style={{ marginLeft: 8, color: OK, fontFamily: FONT_MONO }}>· NUEVA VERSIÓN</span>}
               </div>
-              <div style={{ fontSize: 24, fontWeight: 800, wordBreak: "break-word" }}>{active.title}</div>
+              <div className="fz-num" style={{ fontSize: 32, fontWeight: 700, wordBreak: "break-word", fontFamily: FONT_DISPLAY, letterSpacing: "-0.01em" }}>{active.title}</div>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 8 }}>
                 {active.format && (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", background: `${ACCENT}15`, border: `1px solid ${ACCENT}40` }}>
@@ -1569,18 +1771,23 @@ function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagVal
         </div>
       )}
 
+      {/* PRE-FLIGHT VERDICT — pieza en modo rápido */}
+      {isPreflight && <PreflightVerdict active={active} />}
+
       {/* SCORE DESTACADO */}
+      {!isPreflight && (
       <div style={{
         marginTop: 20, padding: "26px 24px", background: SURFACE, border: `1px solid ${BORDER}`,
-        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16,
+        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16, position: "relative", overflow: "hidden",
       }}>
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55, marginBottom: 6 }}>ÍNDICE GENERAL</div>
+        <div className="fz-cat-stripe" style={{ background: catColor, width: 5 }} />
+        <div style={{ marginLeft: 8 }}>
+          <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.65, marginBottom: 6 }}>ÍNDICE GENERAL</div>
           <div style={{ display: "flex", alignItems: "baseline", gap: 16 }}>
-            <div style={{ fontSize: 72, fontWeight: 800, lineHeight: 1, color: scoreColor(active.overallIndex), letterSpacing: "-0.03em" }}>
-              {active.overallIndex}
+            <div className="fz-num" style={{ fontSize: 84, fontWeight: 700, lineHeight: 1, color: scoreColor(active.overallIndex) }}>
+              <AnimatedNumber value={active.overallIndex} />
             </div>
-            <div style={{ padding: "6px 14px", background: `${qualLabel.color}20`, border: `1px solid ${qualLabel.color}`, color: qualLabel.color, fontWeight: 700, fontSize: 14, letterSpacing: "0.02em" }}>
+            <div className="fz-eyebrow" style={{ padding: "6px 14px", background: `${qualLabel.color}20`, border: `1px solid ${qualLabel.color}`, color: qualLabel.color, fontSize: 13 }}>
               {qualLabel.text}
             </div>
           </div>
@@ -1591,9 +1798,10 @@ function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagVal
             : "Combina las 6 métricas ACE (Attention, Branding, Processing Ease, Engagement, Persuasion, Strategic Fit) ponderadas según el tipo de pieza, más craft, sync y pacing como factores adicionales."}
         </div>
       </div>
+      )}
 
-      {/* TELEMETRY GRID — solo video */}
-      {!isGraphic && (
+      {/* TELEMETRY GRID — solo video, no pre-flight */}
+      {!isGraphic && !isPreflight && (
       <div style={{
         display: "grid",
         gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
@@ -1621,6 +1829,7 @@ function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagVal
       </div>
       )}
 
+      {!isPreflight && (<>
       <div style={{ display: "grid", gridTemplateColumns: isGraphic ? "1fr" : "1fr 1fr", gap: 20, marginTop: 28 }} className="fz-two-col">
         {!isGraphic && active.retentionCurve?.length > 0 && (
           <div className="fz-card" style={{ padding: "18px 14px" }}>
@@ -1777,6 +1986,7 @@ function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagVal
           </div>
         )}
       </div>
+      </>)}
     </div>
   );
 }
@@ -1983,6 +2193,30 @@ function StudioDashboard({ entries, onBack, onOpenEntry }) {
     });
   });
 
+  // Agregados por cliente — cada pieza con un tag del grupo "client" cuenta
+  const byClient = {};
+  entries.forEach(e => {
+    const clientTags = (e.tags || []).filter(tg => tg.group === "client");
+    clientTags.forEach(tg => {
+      if (!byClient[tg.value]) byClient[tg.value] = { pieces: [], scores: [], weakByMetric: {} };
+      byClient[tg.value].pieces.push(e);
+      if (e.overallIndex != null) byClient[tg.value].scores.push(e.overallIndex);
+      Object.entries(e.scores || {}).forEach(([k, v]) => {
+        if (v != null && v < 55) byClient[tg.value].weakByMetric[k] = (byClient[tg.value].weakByMetric[k] || 0) + 1;
+      });
+    });
+  });
+
+  const clients = Object.entries(byClient)
+    .map(([name, d]) => ({
+      name,
+      count: d.pieces.length,
+      avgScore: d.scores.length ? Math.round(d.scores.reduce((a, b) => a + b, 0) / d.scores.length) : null,
+      weakestMetric: Object.entries(d.weakByMetric).sort((a, b) => b[1] - a[1])[0],
+      pieces: d.pieces,
+    }))
+    .sort((a, b) => b.count - a.count);
+
   const topTags = Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 12);
   const topWeak = Object.entries(weakMetrics).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const metricLabel = (k) => METRIC_KEYS_GRAPHIC.find(m => m.key === k)?.label || METRIC_KEYS.find(m => m.key === k)?.label || k;
@@ -2107,6 +2341,65 @@ function StudioDashboard({ entries, onBack, onOpenEntry }) {
         </div>
       </div>
 
+      {/* Por cliente */}
+      {clients.length > 0 && (
+        <div className="fz-card" style={{ padding: 18, marginBottom: 24 }}>
+          <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}>
+            <TagIcon size={13} /> POR CLIENTE
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
+            {clients.map(cli => {
+              const weakLabel = cli.weakestMetric
+                ? (METRIC_KEYS_GRAPHIC.find(m => m.key === cli.weakestMetric[0])?.label
+                    || METRIC_KEYS.find(m => m.key === cli.weakestMetric[0])?.label
+                    || cli.weakestMetric[0])
+                : null;
+              return (
+                <div key={cli.name} className="fz-card" style={{ padding: 14, background: SURFACE_2 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
+                    <div>
+                      <div style={{ fontFamily: FONT_DISPLAY, fontSize: 18, fontWeight: 700, letterSpacing: "-0.01em" }}>{cli.name}</div>
+                      <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginTop: 3 }}>{cli.count} pieza{cli.count !== 1 ? "s" : ""}</div>
+                    </div>
+                    {cli.avgScore != null && (
+                      <div style={{ textAlign: "right" }}>
+                        <div className="fz-num" style={{ fontSize: 26, fontWeight: 700, color: scoreColor(cli.avgScore), lineHeight: 1 }}>{cli.avgScore}</div>
+                        <div className="fz-eyebrow" style={{ fontSize: 9, opacity: 0.5, marginTop: 2 }}>PROMEDIO</div>
+                      </div>
+                    )}
+                  </div>
+                  {cli.avgScore != null && <SegmentBar value={cli.avgScore} segments={20} height={5} />}
+                  {weakLabel && (
+                    <div style={{ marginTop: 10, fontSize: 11, opacity: 0.7 }}>
+                      <span className="fz-eyebrow" style={{ color: WARN, fontSize: 9, marginRight: 6 }}>PATRÓN</span>
+                      {weakLabel} bajo en {cli.weakestMetric[1]} de {cli.count} pieza{cli.count !== 1 ? "s" : ""}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 4, marginTop: 12, flexWrap: "wrap" }}>
+                    {cli.pieces.slice(0, 5).map(p => (
+                      <button key={p.id} onClick={() => onOpenEntry(p.id)}
+                        style={{ background: "transparent", border: `1px solid ${BORDER}`, padding: 0, cursor: "pointer" }}
+                        title={p.title}>
+                        {p.thumb ? <img src={p.thumb} alt="" style={{ width: 36, height: 36, objectFit: "cover", display: "block" }} />
+                          : <div style={{ width: 36, height: 36, background: SURFACE, display: "flex", alignItems: "center", justifyContent: "center" }}><Film size={12} color={TEXT_DIM} /></div>}
+                      </button>
+                    ))}
+                    {cli.pieces.length > 5 && (
+                      <div style={{ width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, opacity: 0.5, border: `1px solid ${BORDER}` }}>
+                        +{cli.pieces.length - 5}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 10, opacity: 0.4, marginTop: 12 }}>
+            Los clientes aparecen acá cuando taggeás una pieza con el grupo "Cliente" al analizarla.
+          </div>
+        </div>
+      )}
+
       {/* Autores */}
       {Object.keys(byAuthor).length > 1 && (
         <div className="fz-card" style={{ padding: 18 }}>
@@ -2120,6 +2413,58 @@ function StudioDashboard({ entries, onBack, onOpenEntry }) {
               <SegmentBar value={Math.round((count / total) * 100)} segments={20} height={5} />
             </div>
           ))}
+        </div>
+      )}
+
+      {/* POR CLIENTE — historial agregado */}
+      {Object.keys(byClient).length > 0 && (
+        <div style={{ marginTop: 32 }}>
+          <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 4 }}>POR CLIENTE</div>
+          <div style={{ fontSize: 20, fontWeight: 800, marginBottom: 4, fontFamily: FONT_DISPLAY }}>Historial agregado</div>
+          <div style={{ fontSize: 12, opacity: 0.55, marginBottom: 16 }}>
+            Cada pieza tageada con un cliente se agrupa acá — patrones que solo aparecen mirando el conjunto.
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 14 }}>
+            {Object.entries(byClient).sort((a, b) => b[1].pieces.length - a[1].pieces.length).map(([clientName, data]) => {
+              const avgScore = data.scores.length ? Math.round(data.scores.reduce((a, b) => a + b, 0) / data.scores.length) : null;
+              const topWeakForClient = Object.entries(data.weakByMetric).sort((a, b) => b[1] - a[1])[0];
+              const metricLabel = (k) => METRIC_KEYS_GRAPHIC.find(m => m.key === k)?.label || METRIC_KEYS.find(m => m.key === k)?.label || k;
+              return (
+                <div key={clientName} className="fz-card" style={{ padding: 18, position: "relative", overflow: "hidden" }}>
+                  <div className="fz-cat-stripe" style={{ background: ACCENT }} />
+                  <div style={{ marginLeft: 6 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
+                      <div>
+                        <div className="fz-eyebrow" style={{ fontSize: 9, color: ACCENT, marginBottom: 4 }}>CLIENTE</div>
+                        <div style={{ fontSize: 18, fontWeight: 800, fontFamily: FONT_DISPLAY, letterSpacing: "-0.01em" }}>{clientName}</div>
+                      </div>
+                      <div style={{ textAlign: "right" }}>
+                        <div className="fz-num" style={{ fontSize: 32, fontWeight: 700, color: scoreColor(avgScore), lineHeight: 1 }}>{avgScore ?? "—"}</div>
+                        <div className="fz-eyebrow" style={{ fontSize: 8, opacity: 0.5, marginTop: 3 }}>PROMEDIO</div>
+                      </div>
+                    </div>
+                    <SegmentBar value={avgScore ?? 0} segments={20} height={5} />
+                    <div style={{ display: "flex", justifyContent: "space-between", marginTop: 10, fontSize: 11, opacity: 0.65 }}>
+                      <span>{data.pieces.length} pieza{data.pieces.length !== 1 ? "s" : ""}</span>
+                      {topWeakForClient && (
+                        <span>Flojea en <strong style={{ color: WARN }}>{metricLabel(topWeakForClient[0])}</strong></span>
+                      )}
+                    </div>
+                    {/* Últimas 3 piezas del cliente en mini-lista */}
+                    <div style={{ marginTop: 12, borderTop: `1px solid ${BORDER}`, paddingTop: 10 }}>
+                      {data.pieces.slice(-3).reverse().map(p => (
+                        <button key={p.id} onClick={() => onOpenEntry(p.id)}
+                          style={{ display: "flex", justifyContent: "space-between", width: "100%", background: "transparent", border: "none", color: TEXT, padding: "6px 0", cursor: "pointer", textAlign: "left", fontSize: 12, alignItems: "center" }}>
+                          <span style={{ opacity: 0.85, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", flex: 1 }}>{p.title}</span>
+                          <span className="fz-num" style={{ color: scoreColor(p.overallIndex), fontSize: 13, marginLeft: 8 }}>{p.overallIndex}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -2367,5 +2712,239 @@ function FilterToolbar({
         </div>
       )}
     </div>
+  );
+}
+
+// ---------- ANIMATED NUMBER (para score destacado) ----------
+function AnimatedNumber({ value }) {
+  const v = useCountUp(value ?? 0);
+  return <>{v}</>;
+}
+
+// ---------- PRE-FLIGHT VERDICT ----------
+function PreflightVerdict({ active }) {
+  const verdict = active.verdict || "REVISAR";
+  const conf = active.confidence ?? null;
+  const config = {
+    GO: { label: "GO", color: OK, sub: "Está para publicar" },
+    REVISAR: { label: "REVISAR", color: WARN, sub: "Algo puntual la baja de nivel" },
+    NO_PUBLICAR: { label: "NO PUBLICAR", color: ACCENT, sub: "Problema estructural" },
+  }[verdict] || { label: verdict, color: TEXT_DIM, sub: "" };
+
+  return (
+    <div style={{ marginTop: 20, background: SURFACE, border: `1px solid ${BORDER}`, position: "relative", overflow: "hidden" }}>
+      <div style={{ position: "absolute", inset: 0, background: `linear-gradient(135deg, ${config.color}20 0%, transparent 60%)`, pointerEvents: "none" }} />
+      <div style={{ position: "relative", padding: "36px 28px" }}>
+        <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginBottom: 12 }}>VEREDICTO PRE-FLIGHT</div>
+        <div className="fz-num" style={{ fontSize: 96, fontWeight: 700, lineHeight: 1, color: config.color, fontFamily: FONT_DISPLAY, letterSpacing: "-0.02em" }}>
+          {config.label}
+        </div>
+        <div style={{ fontSize: 14, marginTop: 12, opacity: 0.85 }}>{config.sub}</div>
+        {conf != null && (
+          <div style={{ marginTop: 20, display: "flex", alignItems: "center", gap: 12, maxWidth: 320 }}>
+            <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, whiteSpace: "nowrap" }}>CONFIANZA</div>
+            <SegmentBar value={conf} segments={20} height={6} color={config.color} />
+            <span className="fz-num" style={{ fontSize: 14, color: config.color }}>{conf}%</span>
+          </div>
+        )}
+        {active.one_liner && (
+          <div style={{ fontSize: 16, lineHeight: 1.5, marginTop: 26, maxWidth: 640, fontStyle: "italic", opacity: 0.9, borderLeft: `3px solid ${config.color}`, paddingLeft: 14 }}>
+            {active.one_liner}
+          </div>
+        )}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginTop: 28 }} className="fz-two-col">
+          {active.goEs?.length > 0 && (
+            <div>
+              <div className="fz-eyebrow" style={{ fontSize: 10, color: OK, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+                <CheckCircle2 size={12} /> A FAVOR
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
+                {active.goEs.map((r, i) => <li key={i}>{r}</li>)}
+              </ul>
+            </div>
+          )}
+          {active.noGoEs?.length > 0 && (
+            <div>
+              <div className="fz-eyebrow" style={{ fontSize: 10, color: ACCENT, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+                <AlertCircle size={12} /> EN CONTRA
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
+                {active.noGoEs.map((r, i) => <li key={i}>{r}</li>)}
+              </ul>
+            </div>
+          )}
+        </div>
+        {active.quickFix && (
+          <div style={{ marginTop: 20, padding: 14, background: BG, border: `1px solid ${WARN}` }}>
+            <div className="fz-eyebrow" style={{ fontSize: 10, color: WARN, marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
+              <Zap size={12} /> ARREGLO RÁPIDO
+            </div>
+            <div style={{ fontSize: 14, lineHeight: 1.5, fontWeight: 600 }}>{active.quickFix}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- COMPARE VIEW (v1 vs v2) ----------
+function CompareView({ newer, older, onBack, onOpenEntry }) {
+  if (!older) {
+    return (
+      <div>
+        <button className="fz-btn-ghost fz-btn" style={{ marginBottom: 22 }} onClick={onBack}>Volver</button>
+        <div style={{ opacity: 0.5 }}>No se encontró la versión anterior.</div>
+      </div>
+    );
+  }
+
+  const isGraphic = newer.pieceType === "graphic" || newer.mode === "graphic";
+  const metrics = isGraphic ? METRIC_KEYS_GRAPHIC : METRIC_KEYS;
+
+  // Delta por métrica
+  const deltas = metrics.map(m => {
+    const nv = newer.scores?.[m.key];
+    const ov = older.scores?.[m.key];
+    if (nv == null || ov == null) return null;
+    return { key: m.key, label: m.label, older: ov, newer: nv, diff: nv - ov };
+  }).filter(Boolean);
+
+  // Datos para el radar superpuesto
+  const radarData = metrics.map(m => ({
+    metric: m.label,
+    v2: newer.scores?.[m.key] ?? 0,
+    v1: older.scores?.[m.key] ?? 0,
+  }));
+
+  const overallDiff = (newer.overallIndex ?? 0) - (older.overallIndex ?? 0);
+  const overallColor = overallDiff > 0 ? OK : overallDiff < 0 ? ACCENT : TEXT_DIM;
+  const overallSign = overallDiff > 0 ? "+" : "";
+
+  const daysBetween = Math.round((newer.createdAt - older.createdAt) / (1000 * 60 * 60 * 24));
+
+  return (
+    <div className="fz-view-enter">
+      <button className="fz-btn-ghost fz-btn" style={{ marginBottom: 22 }} onClick={onBack}>Volver al detalle</button>
+
+      <div style={{ marginBottom: 6 }}>
+        <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55 }}>COMPARACIÓN DE VERSIONES</div>
+        <div style={{ fontSize: 28, fontWeight: 800, fontFamily: FONT_DISPLAY, letterSpacing: "-0.01em" }}>Qué cambió entre las dos versiones</div>
+        <div style={{ fontSize: 12, opacity: 0.55, marginTop: 4 }}>
+          {daysBetween === 0 ? "El mismo día" : `${daysBetween} día${daysBetween !== 1 ? "s" : ""} después`}
+        </div>
+      </div>
+
+      {/* Comparación cabecera: dos piezas lado a lado */}
+      <div className="fz-two-col" style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 16, alignItems: "center", marginTop: 20 }}>
+        <VersionCard entry={older} label="ANTERIOR" onOpen={() => onOpenEntry(older.id)} />
+        <div className="fz-num" style={{ fontSize: 34, fontWeight: 700, color: overallColor, textAlign: "center", padding: "0 4px" }}>
+          {overallSign}{overallDiff}
+        </div>
+        <VersionCard entry={newer} label="NUEVA" onOpen={() => onOpenEntry(newer.id)} />
+      </div>
+
+      {/* Radar superpuesto */}
+      <div className="fz-card" style={{ padding: 20, marginTop: 24 }}>
+        <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 12 }}>MÉTRICAS SUPERPUESTAS</div>
+        <ResponsiveContainer width="100%" height={280}>
+          <RadarChart data={radarData}>
+            <PolarGrid stroke={BORDER} />
+            <PolarAngleAxis dataKey="metric" tick={{ fontSize: 10, fill: TEXT }} />
+            <Radar name="Anterior" dataKey="v1" stroke={TEXT_DIM} fill={TEXT_DIM} fillOpacity={0.15} strokeWidth={1.5} strokeDasharray="4 3" />
+            <Radar name="Nueva" dataKey="v2" stroke={ACCENT} fill={ACCENT} fillOpacity={0.35} strokeWidth={2} />
+            <Tooltip contentStyle={{ fontSize: 12, background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 0, color: TEXT }} />
+          </RadarChart>
+        </ResponsiveContainer>
+        <div style={{ display: "flex", gap: 20, marginTop: 8, fontSize: 11, justifyContent: "center" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ width: 20, height: 2, background: TEXT_DIM, borderTop: `1px dashed ${TEXT_DIM}` }} />
+            <span style={{ opacity: 0.65 }}>Anterior</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ width: 20, height: 2, background: ACCENT }} />
+            <span style={{ color: ACCENT }}>Nueva</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Delta por métrica */}
+      <div style={{ marginTop: 24 }}>
+        <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 14 }}>DELTA POR MÉTRICA</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px 24px" }} className="fz-two-col">
+          {deltas.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff)).map(d => {
+            const color = d.diff > 0 ? OK : d.diff < 0 ? ACCENT : TEXT_DIM;
+            return (
+              <div key={d.key} className="fz-card" style={{ padding: 14, display: "flex", alignItems: "center", gap: 14 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>{d.label}</div>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                    <span className="fz-num" style={{ fontSize: 22, color: scoreColor(d.older), opacity: 0.6 }}>{d.older}</span>
+                    <span style={{ color: TEXT_DIM }}>→</span>
+                    <span className="fz-num" style={{ fontSize: 22, color: scoreColor(d.newer) }}>{d.newer}</span>
+                  </div>
+                </div>
+                <div className="fz-num" style={{ fontSize: 24, fontWeight: 700, color, minWidth: 60, textAlign: "right" }}>
+                  {d.diff > 0 ? "+" : ""}{d.diff}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Cambio narrativo */}
+      <div style={{ marginTop: 28, padding: 22, background: SURFACE_2, border: `1px solid ${BORDER}` }}>
+        <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 10 }}>RESUMEN DEL CAMBIO</div>
+        <div style={{ fontSize: 15, lineHeight: 1.55, marginBottom: 12 }}>
+          {overallDiff > 5 && `Subió ${overallDiff} puntos en total. La versión nueva está mejor.`}
+          {overallDiff <= 5 && overallDiff >= -5 && `Casi no se movió el índice general (${overallSign}${overallDiff}) — los cambios son puntuales por métrica.`}
+          {overallDiff < -5 && `Bajó ${Math.abs(overallDiff)} puntos. Vale la pena revisar qué se perdió al iterar.`}
+        </div>
+        {deltas.filter(d => d.diff >= 10).length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div className="fz-eyebrow" style={{ fontSize: 10, color: OK, marginBottom: 6 }}>MEJORAS FUERTES</div>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
+              {deltas.filter(d => d.diff >= 10).map(d => (
+                <li key={d.key}><strong>{d.label}</strong>: {d.older} → {d.newer} (<span style={{ color: OK }}>+{d.diff}</span>)</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {deltas.filter(d => d.diff <= -10).length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div className="fz-eyebrow" style={{ fontSize: 10, color: ACCENT, marginBottom: 6 }}>SE PERDIÓ EN</div>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
+              {deltas.filter(d => d.diff <= -10).map(d => (
+                <li key={d.key}><strong>{d.label}</strong>: {d.older} → {d.newer} (<span style={{ color: ACCENT }}>{d.diff}</span>)</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function VersionCard({ entry, label, onOpen }) {
+  const qual = qualitativeLabel(entry.overallIndex);
+  return (
+    <button onClick={onOpen} className="fz-card"
+      style={{ display: "block", padding: 16, textAlign: "left", cursor: "pointer", color: TEXT, width: "100%", position: "relative", overflow: "hidden" }}>
+      <div className="fz-cat-stripe" style={{ background: categoryColor(entry.category) }} />
+      <div style={{ marginLeft: 8 }}>
+        <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginBottom: 6 }}>{label}</div>
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          {entry.thumb && <img src={entry.thumb} alt="" style={{ width: 56, height: 56, objectFit: "cover", flexShrink: 0 }} />}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{entry.title}</div>
+            <div style={{ fontSize: 10, opacity: 0.55, marginTop: 4 }}>{new Date(entry.createdAt).toLocaleDateString("es-AR")}</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div className="fz-num" style={{ fontSize: 32, fontWeight: 700, color: scoreColor(entry.overallIndex), lineHeight: 1 }}>{entry.overallIndex}</div>
+            <div className="fz-eyebrow" style={{ fontSize: 8, color: qual.color, marginTop: 3 }}>{qual.text}</div>
+          </div>
+        </div>
+      </div>
+    </button>
   );
 }
