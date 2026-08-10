@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { storage } from "./storage.js";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, Radar, AreaChart, Area } from "recharts";
-import { Upload, X, Loader2, TrendingUp, Trash2, Plus, ChevronRight, Film, Image as ImageIcon, Music, Activity, Zap, AlertCircle, User, CheckCircle2, Menu as MenuIcon, LayoutDashboard, Layers, Tag as TagIcon } from "lucide-react";
+import { Upload, X, Loader2, TrendingUp, Trash2, Plus, ChevronRight, Film, Image as ImageIcon, Music, Activity, Zap, AlertCircle, User, CheckCircle2, Menu as MenuIcon, LayoutDashboard, Layers, Tag as TagIcon, Search, Filter, ArrowUpDown, Edit3, Check, Square, CheckSquare } from "lucide-react";
 
 // ---------- DARK THEME ----------
 const ACCENT = "#FF3B1F";
@@ -520,6 +520,19 @@ export default function FuziaMetrics() {
   const [dragOver, setDragOver] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  // Filtros + ordenamiento + selección múltiple (Nivel 1 v3.5)
+  const [searchText, setSearchText] = useState("");
+  const [filterCategory, setFilterCategory] = useState("all");
+  const [filterPieceType, setFilterPieceType] = useState("all");
+  const [filterAuthor, setFilterAuthor] = useState("all");
+  const [filterTag, setFilterTag] = useState("all");
+  const [scoreRange, setScoreRange] = useState([0, 100]);
+  const [sortBy, setSortBy] = useState("date-desc"); // date-desc | date-asc | score-desc | score-asc | title-asc | category
+  const [showFilters, setShowFilters] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [editingId, setEditingId] = useState(null);
+
   // Load current user & entries
   useEffect(() => {
     (async () => {
@@ -851,6 +864,90 @@ Sé exigente. No infles scores.`;
     name: `#${i + 1}`, index: e.overallIndex, title: e.title,
   }));
 
+  // -------- Nivel 1: filtro + orden derivados --------
+  const allAuthors = Array.from(new Set(entries.map(e => e.author).filter(Boolean)));
+  const allTags = Array.from(new Set(entries.flatMap(e => (e.tags || []).map(t => t.value))));
+
+  const filteredEntries = entries.filter(e => {
+    if (searchText.trim()) {
+      const q = searchText.trim().toLowerCase();
+      const hay = [
+        e.title, e.category, e.notes, e.author, e.summary,
+        ...(e.tags || []).map(t => t.value),
+      ].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (filterCategory !== "all" && e.category !== filterCategory) return false;
+    if (filterPieceType !== "all") {
+      const pt = e.pieceType || e.mode || "video";
+      if (pt !== filterPieceType) return false;
+    }
+    if (filterAuthor !== "all" && e.author !== filterAuthor) return false;
+    if (filterTag !== "all") {
+      const hasIt = (e.tags || []).some(t => t.value === filterTag);
+      if (!hasIt) return false;
+    }
+    const idx = e.overallIndex ?? 0;
+    if (idx < scoreRange[0] || idx > scoreRange[1]) return false;
+    return true;
+  }).sort((a, b) => {
+    switch (sortBy) {
+      case "date-asc": return a.createdAt - b.createdAt;
+      case "score-desc": return (b.overallIndex || 0) - (a.overallIndex || 0);
+      case "score-asc": return (a.overallIndex || 0) - (b.overallIndex || 0);
+      case "title-asc": return (a.title || "").localeCompare(b.title || "");
+      case "category": return (a.category || "").localeCompare(b.category || "");
+      case "date-desc":
+      default: return b.createdAt - a.createdAt;
+    }
+  });
+
+  const activeFilterCount = [
+    searchText.trim() ? 1 : 0,
+    filterCategory !== "all" ? 1 : 0,
+    filterPieceType !== "all" ? 1 : 0,
+    filterAuthor !== "all" ? 1 : 0,
+    filterTag !== "all" ? 1 : 0,
+    (scoreRange[0] > 0 || scoreRange[1] < 100) ? 1 : 0,
+  ].reduce((a, b) => a + b, 0);
+
+  const clearFilters = () => {
+    setSearchText(""); setFilterCategory("all"); setFilterPieceType("all");
+    setFilterAuthor("all"); setFilterTag("all"); setScoreRange([0, 100]);
+  };
+
+  const toggleSelect = (id) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const bulkDelete = async () => {
+    if (!selectedIds.size) return;
+    if (!confirm(`¿Eliminar ${selectedIds.size} pieza${selectedIds.size !== 1 ? "s" : ""}? No se puede deshacer.`)) return;
+    for (const id of selectedIds) {
+      try { await storage.delete(`entry:${id}`); } catch {}
+    }
+    setEntries(prev => prev.filter(e => !selectedIds.has(e.id)));
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+  };
+
+  const updateEntry = async (id, patch) => {
+    // Edit metadata sin re-analizar — solo mergea los campos permitidos
+    const current = entries.find(e => e.id === id);
+    if (!current) return;
+    const updated = { ...current, ...patch };
+    try {
+      await storage.set(`entry:${id}`, JSON.stringify(updated));
+      setEntries(prev => prev.map(e => e.id === id ? updated : e));
+    } catch (e) {
+      alert("No se pudo guardar el cambio: " + e.message);
+    }
+  };
+
   // ---------- USER SELECT SCREEN ----------
   if (loaded && !currentUser) {
     return (
@@ -923,7 +1020,7 @@ Sé exigente. No infles scores.`;
             <div style={{ fontSize: 10, letterSpacing: "0.2em", opacity: 0.5, fontWeight: 700 }}>FUZIA STUDIO</div>
             <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 8 }}>
               Panel de Métricas
-              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.4</span>
+              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.5</span>
             </div>
           </div>
         </div>
@@ -982,16 +1079,58 @@ Sé exigente. No infles scores.`;
                   </div>
                 )}
 
+                {/* TOOLBAR: search + filters + sort + select */}
+                <FilterToolbar
+                  searchText={searchText} setSearchText={setSearchText}
+                  showFilters={showFilters} setShowFilters={setShowFilters}
+                  activeFilterCount={activeFilterCount}
+                  filterCategory={filterCategory} setFilterCategory={setFilterCategory}
+                  filterPieceType={filterPieceType} setFilterPieceType={setFilterPieceType}
+                  filterAuthor={filterAuthor} setFilterAuthor={setFilterAuthor}
+                  filterTag={filterTag} setFilterTag={setFilterTag}
+                  scoreRange={scoreRange} setScoreRange={setScoreRange}
+                  sortBy={sortBy} setSortBy={setSortBy}
+                  allAuthors={allAuthors} allTags={allTags}
+                  clearFilters={clearFilters}
+                  selectionMode={selectionMode} setSelectionMode={setSelectionMode}
+                  selectedCount={selectedIds.size}
+                  onBulkDelete={bulkDelete}
+                  onCancelSelection={() => { setSelectionMode(false); setSelectedIds(new Set()); }}
+                />
+
                 <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 12 }}>
-                  BIBLIOTECA COMPARTIDA ({entries.length})
+                  BIBLIOTECA COMPARTIDA · {filteredEntries.length}
+                  {filteredEntries.length !== entries.length && (
+                    <span style={{ opacity: 0.6, marginLeft: 6, fontWeight: 400 }}>de {entries.length}</span>
+                  )}
                 </div>
+
+                {filteredEntries.length === 0 ? (
+                  <div className="fz-card" style={{ padding: "40px 20px", textAlign: "center", opacity: 0.6 }}>
+                    <div style={{ fontSize: 13, marginBottom: 10 }}>Ninguna pieza coincide con los filtros actuales.</div>
+                    {activeFilterCount > 0 && (
+                      <button className="fz-btn-ghost fz-btn" onClick={clearFilters}>Limpiar filtros</button>
+                    )}
+                  </div>
+                ) : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
-                  {entries.map((e) => (
-                    <button key={e.id} onClick={() => { setActiveId(e.id); setView("detail"); }} className="fz-card fz-entry"
-                      style={{ textAlign: "left", cursor: "pointer", color: TEXT, transition: "border-color .15s", padding: 0, display: "flex", flexDirection: "column" }}>
+                  {filteredEntries.map((e) => {
+                    const isSel = selectedIds.has(e.id);
+                    const clickCard = () => {
+                      if (selectionMode) toggleSelect(e.id);
+                      else { setActiveId(e.id); setView("detail"); }
+                    };
+                    return (
+                    <button key={e.id} onClick={clickCard} className="fz-card fz-entry"
+                      style={{ textAlign: "left", cursor: "pointer", color: TEXT, transition: "border-color .15s", padding: 0, display: "flex", flexDirection: "column", position: "relative", borderColor: isSel ? ACCENT : undefined }}>
+                      {selectionMode && (
+                        <div style={{ position: "absolute", top: 10, left: 10, zIndex: 2 }}>
+                          {isSel ? <CheckSquare size={22} color={ACCENT} fill={ACCENT + "20"} /> : <Square size={22} color={TEXT_DIM} />}
+                        </div>
+                      )}
                       <div style={{ display: "flex", gap: 14, padding: 14, alignItems: "flex-start" }}>
-                        {e.thumb ? <img src={e.thumb} alt="" style={{ width: 76, height: 76, objectFit: "cover", flexShrink: 0 }} />
-                          : <div style={{ width: 76, height: 76, background: SURFACE_2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Film size={22} color={TEXT_DIM} /></div>}
+                        {e.thumb ? <img src={e.thumb} alt="" style={{ width: 76, height: 76, objectFit: "cover", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }} />
+                          : <div style={{ width: 76, height: 76, background: SURFACE_2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }}><Film size={22} color={TEXT_DIM} /></div>}
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontWeight: 700, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}</div>
                           <div style={{ fontSize: 10, opacity: 0.5, marginTop: 4, letterSpacing: "0.05em", textTransform: "uppercase" }}>
@@ -999,10 +1138,13 @@ Sé exigente. No infles scores.`;
                             {e.duration ? ` · ${Math.round(e.duration)}s` : ""}
                             {e.technical?.bpm ? ` · ${e.technical.bpm}bpm` : ""}
                           </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
                             {e.format && (
                               <span style={{ background: `${ACCENT}25`, color: ACCENT, fontSize: 9, padding: "2px 6px", fontWeight: 700, letterSpacing: "0.05em" }}>{e.format.aspect}</span>
                             )}
+                            {(e.tags || []).slice(0, 2).map((tg, i) => (
+                              <span key={i} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, fontSize: 9, padding: "2px 5px", opacity: 0.75 }}>{tg.value}</span>
+                            ))}
                             <span style={{ fontSize: 9, opacity: 0.45, textTransform: "uppercase", letterSpacing: "0.08em" }}>por {e.author || "?"}</span>
                           </div>
                         </div>
@@ -1015,8 +1157,10 @@ Sé exigente. No infles scores.`;
                         <SegmentBar value={e.overallIndex} segments={26} height={5} />
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
+                )}
               </>
             )}
           </>
@@ -1201,7 +1345,7 @@ Sé exigente. No infles scores.`;
 
         {/* DETAIL */}
         {view === "detail" && active && (
-          <DetailView active={active} deleteEntry={deleteEntry} onBack={() => { setView("dashboard"); setActiveId(null); }} />
+          <DetailView active={active} deleteEntry={deleteEntry} updateEntry={updateEntry} tagRegistry={tagRegistry || {}} onAddTagValue={addNewTagValue} onBack={() => { setView("dashboard"); setActiveId(null); }} />
         )}
 
         {view === "studio" && (
@@ -1270,7 +1414,46 @@ const ADVICE_AREA_LABEL = {
   tecnica_visual: "Técnica visual",
 };
 
-function DetailView({ active, deleteEntry, onBack }) {
+function DetailView({ active, deleteEntry, updateEntry, tagRegistry, onAddTagValue, onBack }) {
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(active.title);
+  const [editCategory, setEditCategory] = useState(active.category);
+  const [editNotes, setEditNotes] = useState(active.notes || "");
+  const [editTags, setEditTags] = useState(active.tags || []);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    // Si cambia la pieza activa, resetear el form de edición
+    setEditing(false);
+    setEditTitle(active.title);
+    setEditCategory(active.category);
+    setEditNotes(active.notes || "");
+    setEditTags(active.tags || []);
+  }, [active.id]);
+
+  const saveEdits = async () => {
+    setSaving(true);
+    try {
+      await updateEntry(active.id, {
+        title: editTitle.trim() || active.title,
+        category: editCategory,
+        notes: editNotes,
+        tags: editTags,
+      });
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const cancelEdits = () => {
+    setEditTitle(active.title);
+    setEditCategory(active.category);
+    setEditNotes(active.notes || "");
+    setEditTags(active.tags || []);
+    setEditing(false);
+  };
+
   const t = active.technical;
   const isGraphic = active.pieceType === "graphic" || active.mode === "graphic";
   const avgRetention = active.retentionCurve?.length
@@ -1290,31 +1473,77 @@ function DetailView({ active, deleteEntry, onBack }) {
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4, gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.05em" }}>
-            {active.category} · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
-          </div>
-          <div style={{ fontSize: 24, fontWeight: 800, wordBreak: "break-word" }}>{active.title}</div>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 8 }}>
-            {active.format && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", background: `${ACCENT}15`, border: `1px solid ${ACCENT}40` }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: ACCENT }}>{active.format.aspect}</span>
-                <span style={{ fontSize: 11, opacity: 0.8 }}>{active.format.platform}</span>
+          {!editing ? (
+            <>
+              <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.05em" }}>
+                {active.category} · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
               </div>
-            )}
-            {(active.tags || []).map((tg, i) => (
-              <span key={i} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, padding: "5px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <TagIcon size={10} style={{ opacity: 0.5 }} /> {tg.value}
-              </span>
-            ))}
-          </div>
-          {active.notes && <div style={{ fontSize: 13, opacity: 0.6, marginTop: 8, maxWidth: 640 }}>{active.notes}</div>}
+              <div style={{ fontSize: 24, fontWeight: 800, wordBreak: "break-word" }}>{active.title}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 8 }}>
+                {active.format && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", background: `${ACCENT}15`, border: `1px solid ${ACCENT}40` }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: ACCENT }}>{active.format.aspect}</span>
+                    <span style={{ fontSize: 11, opacity: 0.8 }}>{active.format.platform}</span>
+                  </div>
+                )}
+                {(active.tags || []).map((tg, i) => (
+                  <span key={i} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, padding: "5px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <TagIcon size={10} style={{ opacity: 0.5 }} /> {tg.value}
+                  </span>
+                ))}
+              </div>
+              {active.notes && <div style={{ fontSize: 13, opacity: 0.6, marginTop: 8, maxWidth: 640 }}>{active.notes}</div>}
+            </>
+          ) : (
+            <div className="fz-card" style={{ padding: 18, marginBottom: 4 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55, marginBottom: 12 }}>EDITAR METADATA</div>
+
+              <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>TÍTULO</label>
+              <input className="fz-input" style={{ marginBottom: 16 }} value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+
+              <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>CATEGORÍA</label>
+              <select className="fz-input" style={{ marginBottom: 16 }} value={editCategory} onChange={(e) => setEditCategory(e.target.value)}>
+                {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+
+              <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>TAGS</label>
+              <div style={{ marginBottom: 16 }}>
+                <TagPicker tags={editTags} onChange={setEditTags} registry={tagRegistry} onAddNew={onAddTagValue} />
+              </div>
+
+              <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>NOTAS / CONTEXTO</label>
+              <textarea className="fz-input" style={{ minHeight: 70, resize: "vertical", marginBottom: 14 }} value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="fz-btn" onClick={saveEdits} disabled={saving}>
+                  {saving ? <><Loader2 size={14} className="fz-spin" /> Guardando…</> : <><Check size={14} /> Guardar</>}
+                </button>
+                <button className="fz-btn-ghost fz-btn" onClick={cancelEdits} disabled={saving}>Cancelar</button>
+              </div>
+              <div style={{ fontSize: 10, opacity: 0.4, marginTop: 10 }}>
+                Solo cambia la metadata — no se re-analiza la pieza, no gasta créditos.
+              </div>
+            </div>
+          )}
         </div>
-        <button onClick={() => { if (confirm("¿Eliminar esta pieza?")) deleteEntry(active.id); }}
-          style={{ background: "none", border: "none", cursor: "pointer", opacity: 0.4, padding: 6, color: TEXT }}
-          onMouseEnter={(e) => e.currentTarget.style.opacity = 1}
-          onMouseLeave={(e) => e.currentTarget.style.opacity = 0.4}>
-          <Trash2 size={18} />
-        </button>
+        {!editing && (
+          <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+            <button onClick={() => setEditing(true)}
+              style={{ background: "none", border: "none", cursor: "pointer", opacity: 0.55, padding: 6, color: TEXT }}
+              title="Editar metadata"
+              onMouseEnter={(e) => e.currentTarget.style.opacity = 1}
+              onMouseLeave={(e) => e.currentTarget.style.opacity = 0.55}>
+              <Edit3 size={18} />
+            </button>
+            <button onClick={() => { if (confirm("¿Eliminar esta pieza?")) deleteEntry(active.id); }}
+              style={{ background: "none", border: "none", cursor: "pointer", opacity: 0.4, padding: 6, color: TEXT }}
+              title="Eliminar"
+              onMouseEnter={(e) => e.currentTarget.style.opacity = 1}
+              onMouseLeave={(e) => e.currentTarget.style.opacity = 0.4}>
+              <Trash2 size={18} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* VIDEO PLAYER (solo video) */}
@@ -1971,6 +2200,172 @@ function StudioDashboard({ entries, onBack, onOpenEntry }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// ---------- FILTER TOOLBAR (Nivel 1) ----------
+function FilterToolbar({
+  searchText, setSearchText,
+  showFilters, setShowFilters,
+  activeFilterCount,
+  filterCategory, setFilterCategory,
+  filterPieceType, setFilterPieceType,
+  filterAuthor, setFilterAuthor,
+  filterTag, setFilterTag,
+  scoreRange, setScoreRange,
+  sortBy, setSortBy,
+  allAuthors, allTags,
+  clearFilters,
+  selectionMode, setSelectionMode,
+  selectedCount, onBulkDelete, onCancelSelection,
+}) {
+  return (
+    <div style={{ marginBottom: 16 }}>
+      {/* Fila 1: buscador + botones */}
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: showFilters ? 12 : 0, flexWrap: "wrap" }}>
+        <div style={{ position: "relative", flex: "1 1 240px", minWidth: 240 }}>
+          <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", opacity: 0.4, pointerEvents: "none" }} />
+          <input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Buscar por título, notas, tags…"
+            style={{
+              width: "100%", background: SURFACE, border: `1px solid ${BORDER}`,
+              padding: "10px 32px 10px 34px", fontSize: 13, color: TEXT, fontFamily: "inherit",
+            }}
+          />
+          {searchText && (
+            <button onClick={() => setSearchText("")}
+              style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", cursor: "pointer", opacity: 0.5, color: TEXT, padding: 4 }}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <button
+          onClick={() => setShowFilters(!showFilters)}
+          style={{
+            background: showFilters ? ACCENT : "transparent",
+            color: showFilters ? "#fff" : TEXT,
+            border: `1px solid ${showFilters ? ACCENT : BORDER}`,
+            padding: "10px 14px", fontSize: 12, letterSpacing: "0.05em", fontWeight: 700,
+            textTransform: "uppercase", cursor: "pointer",
+            display: "flex", alignItems: "center", gap: 6,
+          }}>
+          <Filter size={14} /> Filtros
+          {activeFilterCount > 0 && (
+            <span style={{ background: showFilters ? "#fff" : ACCENT, color: showFilters ? ACCENT : "#fff", padding: "1px 6px", fontSize: 10, fontWeight: 800, marginLeft: 2 }}>
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
+
+        <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+          <ArrowUpDown size={13} style={{ position: "absolute", left: 10, opacity: 0.5, pointerEvents: "none" }} />
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            style={{
+              background: SURFACE, border: `1px solid ${BORDER}`, color: TEXT,
+              padding: "10px 14px 10px 32px", fontSize: 12, fontFamily: "inherit", cursor: "pointer",
+              appearance: "none", paddingRight: 28,
+            }}>
+            <option value="date-desc">Más recientes primero</option>
+            <option value="date-asc">Más antiguas primero</option>
+            <option value="score-desc">Mayor score primero</option>
+            <option value="score-asc">Menor score primero</option>
+            <option value="title-asc">Título A-Z</option>
+            <option value="category">Por categoría</option>
+          </select>
+        </div>
+
+        {!selectionMode ? (
+          <button
+            onClick={() => setSelectionMode(true)}
+            style={{
+              background: "transparent", color: TEXT_DIM, border: `1px solid ${BORDER}`,
+              padding: "10px 14px", fontSize: 12, letterSpacing: "0.05em", fontWeight: 700,
+              textTransform: "uppercase", cursor: "pointer",
+              display: "flex", alignItems: "center", gap: 6,
+            }}>
+            <CheckSquare size={14} /> Seleccionar
+          </button>
+        ) : (
+          <>
+            <button onClick={onBulkDelete} disabled={!selectedCount}
+              style={{
+                background: selectedCount ? ACCENT : "transparent",
+                color: selectedCount ? "#fff" : TEXT_DIM,
+                border: `1px solid ${selectedCount ? ACCENT : BORDER}`,
+                padding: "10px 14px", fontSize: 12, letterSpacing: "0.05em", fontWeight: 700,
+                textTransform: "uppercase", cursor: selectedCount ? "pointer" : "not-allowed",
+                display: "flex", alignItems: "center", gap: 6,
+              }}>
+              <Trash2 size={14} /> Borrar {selectedCount || ""}
+            </button>
+            <button onClick={onCancelSelection}
+              style={{ background: "transparent", color: TEXT_DIM, border: `1px solid ${BORDER}`, padding: "10px 14px", fontSize: 12, letterSpacing: "0.05em", fontWeight: 700, textTransform: "uppercase", cursor: "pointer" }}>
+              Cancelar
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Fila 2: filtros expandibles */}
+      {showFilters && (
+        <div className="fz-card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 10, opacity: 0.55, letterSpacing: "0.1em", fontWeight: 700, marginBottom: 6 }}>CATEGORÍA</div>
+            <select className="fz-input" value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)} style={{ padding: "6px 2px" }}>
+              <option value="all">Todas</option>
+              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <div style={{ fontSize: 10, opacity: 0.55, letterSpacing: "0.1em", fontWeight: 700, marginBottom: 6 }}>TIPO DE PIEZA</div>
+            <select className="fz-input" value={filterPieceType} onChange={(e) => setFilterPieceType(e.target.value)} style={{ padding: "6px 2px" }}>
+              <option value="all">Todos</option>
+              <option value="video">Video</option>
+              <option value="graphic">Gráfica</option>
+              <option value="audio">Audio</option>
+            </select>
+          </div>
+          <div>
+            <div style={{ fontSize: 10, opacity: 0.55, letterSpacing: "0.1em", fontWeight: 700, marginBottom: 6 }}>AUTOR</div>
+            <select className="fz-input" value={filterAuthor} onChange={(e) => setFilterAuthor(e.target.value)} style={{ padding: "6px 2px" }}>
+              <option value="all">Todos</option>
+              {allAuthors.map(a => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </div>
+          <div>
+            <div style={{ fontSize: 10, opacity: 0.55, letterSpacing: "0.1em", fontWeight: 700, marginBottom: 6 }}>TAG</div>
+            <select className="fz-input" value={filterTag} onChange={(e) => setFilterTag(e.target.value)} style={{ padding: "6px 2px" }}>
+              <option value="all">Todos</option>
+              {allTags.sort().map(tg => <option key={tg} value={tg}>{tg}</option>)}
+            </select>
+          </div>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontSize: 10, opacity: 0.55, letterSpacing: "0.1em", fontWeight: 700, marginBottom: 8 }}>
+              RANGO DE ÍNDICE: {scoreRange[0]} — {scoreRange[1]}
+            </div>
+            <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+              <input type="range" min="0" max="100" value={scoreRange[0]}
+                onChange={(e) => setScoreRange([Math.min(+e.target.value, scoreRange[1]), scoreRange[1]])}
+                style={{ flex: 1, accentColor: ACCENT }} />
+              <input type="range" min="0" max="100" value={scoreRange[1]}
+                onChange={(e) => setScoreRange([scoreRange[0], Math.max(+e.target.value, scoreRange[0])])}
+                style={{ flex: 1, accentColor: ACCENT }} />
+            </div>
+          </div>
+          {activeFilterCount > 0 && (
+            <button onClick={clearFilters}
+              style={{ gridColumn: "1 / -1", background: "transparent", color: ACCENT, border: `1px solid ${ACCENT}`, padding: "8px", fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", cursor: "pointer", marginTop: 6 }}>
+              Limpiar todos los filtros
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
