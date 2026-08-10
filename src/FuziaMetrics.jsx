@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { storage } from "./storage.js";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, Radar, AreaChart, Area } from "recharts";
-import { Upload, X, Loader2, TrendingUp, Trash2, Plus, ChevronRight, Film, Image as ImageIcon, Music, Activity, Zap, AlertCircle, User, CheckCircle2 } from "lucide-react";
+import { Upload, X, Loader2, TrendingUp, Trash2, Plus, ChevronRight, Film, Image as ImageIcon, Music, Activity, Zap, AlertCircle, User, CheckCircle2, Menu as MenuIcon, LayoutDashboard, Layers, Tag as TagIcon } from "lucide-react";
 
 // ---------- DARK THEME ----------
 const ACCENT = "#FF3B1F";
@@ -16,7 +16,22 @@ const WARN = "#F5B93B";
 
 const USERS = ["Matt", "Juli"];
 
-const CATEGORIES = ["Showreel", "Hook / Opening", "Video Presentation", "Social AI", "Marca / Cliente", "Moda / Beauty", "Sandbox", "Interno", "Otro"];
+// Tipos de pieza (reemplaza el viejo mode video/image)
+const PIECE_TYPES = [
+  { key: "video", label: "Video", icon: Film },
+  { key: "graphic", label: "Gráfica", icon: ImageIcon },
+  { key: "audio", label: "Audio", icon: Music, disabled: true, hint: "Próximamente" },
+];
+
+// Categorías de negocio (rediseñadas)
+const CATEGORIES = ["Portfolio / Ventas", "Marca / Cliente", "Social Content", "Sandbox", "Interno", "Otro"];
+
+// Grupos de tags (semillas — los usuarios pueden agregar tags nuevos al vuelo)
+const TAG_GROUP_DEFS = [
+  { key: "content-type", label: "Tipo de contenido", seeds: ["Orgánico", "Pauta", "UGC", "Behind the scenes", "Producto", "Testimonial"] },
+  { key: "vertical", label: "Vertical / estética", seeds: ["Moda", "Beauty", "Tech", "Lifestyle", "Deporte", "Automotive", "Food", "Farma", "Fintech"] },
+  { key: "discipline", label: "Disciplina", seeds: ["CGI", "IA Generativa", "Modelado 3D", "Animación 2D", "Motion", "Live action", "Tipografía", "VFX / Composición"] },
+];
 
 const ACE_METRICS = [
   { key: "attention", label: "Attention", desc: "Frena el scroll en los primeros 3s" },
@@ -27,13 +42,39 @@ const ACE_METRICS = [
   { key: "strategicFit", label: "Strategic Fit", desc: "Está alineada con el objetivo de la pieza" },
 ];
 
-const ADDITIONAL_METRICS = [
+const ADDITIONAL_METRICS_VIDEO = [
   { key: "craftQuality", label: "Craft", desc: "Nivel técnico: edición, sonido, VFX, ritmo" },
   { key: "musicSync", label: "Music Sync", desc: "Los cortes acompañan la música" },
   { key: "pacing", label: "Pacing", desc: "Ritmo de edición sostiene atención" },
 ];
 
-const METRIC_KEYS = [...ACE_METRICS, ...ADDITIONAL_METRICS];
+const ADDITIONAL_METRICS_GRAPHIC = [
+  { key: "composition", label: "Composición", desc: "Jerarquía visual, balance, uso del espacio" },
+  { key: "colorType", label: "Color & Tipografía", desc: "Paleta y tratamiento tipográfico" },
+  { key: "craftQuality", label: "Craft", desc: "Nivel técnico de terminación" },
+];
+
+const METRIC_KEYS = [...ACE_METRICS, ...ADDITIONAL_METRICS_VIDEO];
+const METRIC_KEYS_GRAPHIC = [...ACE_METRICS, ...ADDITIONAL_METRICS_GRAPHIC];
+
+function getMetricsFor(pieceType) {
+  if (pieceType === "graphic") return METRIC_KEYS_GRAPHIC;
+  return METRIC_KEYS;
+}
+
+function getAdditionalFor(pieceType) {
+  return pieceType === "graphic" ? ADDITIONAL_METRICS_GRAPHIC : ADDITIONAL_METRICS_VIDEO;
+}
+
+// Logo FUZIA — el SVG que mandó Matt (dos polígonos, blanco)
+function FuziaLogo({ size = 22, color = "#fff" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24.33 24.42" xmlns="http://www.w3.org/2000/svg">
+      <polygon fill={color} points="7.47 16.91 7.47 7.55 16.91 7.55 24.33 0 0 0 0 7.55 7.47 16.91" />
+      <polyline fill={color} points="16.91 7.55 16.91 16.91 7.55 16.91 0 24.42 24.33 24.33 24.33 15.09" />
+    </svg>
+  );
+}
 
 function qualitativeLabel(v) {
   if (v == null) return { text: "Sin datos", color: TEXT_DIM };
@@ -304,6 +345,54 @@ async function callClaude(systemPrompt, userContent) {
   return text.replace(/```json|```/g, "").trim();
 }
 
+// Analiza patrones cruzando toda la biblioteca — 1 sola llamada a Claude
+// que resume las últimas piezas y devuelve insights a nivel estudio.
+// Se dispara manualmente desde el Dashboard (no automático) para no gastar créditos.
+async function analyzeStudioPatterns(entries) {
+  if (!entries?.length) return null;
+
+  // Nos quedamos con las últimas 25 piezas para no mandar demasiado contexto
+  const recent = [...entries].sort((a, b) => b.createdAt - a.createdAt).slice(0, 25);
+
+  // Resumen compacto de cada pieza (nada de imágenes, solo texto)
+  const summaries = recent.map(e => ({
+    titulo: e.title,
+    autor: e.author,
+    categoria: e.category,
+    tipo: e.pieceType || e.mode || "video",
+    formato: e.format?.platform,
+    tags: (e.tags || []).map(t => t.value),
+    indice: e.overallIndex,
+    scores: e.scores,
+    resumen: e.summary,
+    fortalezas: e.strengths || [],
+    riesgos: e.risks || [],
+    consejos_prioritarios: (e.advice || []).filter(a => a.priority === "prioritario").map(a => a.text),
+    fecha: new Date(e.createdAt).toLocaleDateString("es-AR"),
+  }));
+
+  const systemPrompt = `Sos un director creativo senior mirando el conjunto completo del trabajo reciente de FUZIA (estudio de Buenos Aires dirigido por Matt y Juli). Tu tarea es identificar PATRONES a nivel estudio, no evaluar piezas sueltas.
+
+Tenés los resúmenes de las últimas piezas analizadas por el panel. Devolvé SOLO un objeto JSON válido:
+
+{
+  "patterns": [
+    {"kind": "fortaleza"|"debilidad"|"tendencia", "title": "<título corto>", "text": "<qué patrón viste, con evidencia concreta (ej. 'en 4 de las últimas 5 piezas de social')>", "actionable": "<qué hacer al respecto — 1 frase directa>"}
+  ],
+  "estudio_hoy": "<3-4 frases describiendo dónde está FUZIA hoy según lo que muestran las piezas: rango técnico, fortalezas visibles, huecos claros. Tono de mentor, no de consultor.>",
+  "que_priorizar": ["<3 prioridades concretas para las próximas piezas>"]
+}
+
+Devolvé entre 4 y 7 patrones. Sé específico — nada de "cuidar la calidad general" o "seguir explorando". Los patrones tienen que apuntar a algo concreto: "el cierre pierde retención en las piezas de 60s+", "las piezas de moda tienen craft alto pero pacing bajo", "los últimos 3 videos de social tienen sync corte-beat menor a 40%". Tono directo, argentino, sin jerga de agencia.`;
+
+  const raw = await callClaude(systemPrompt, [{ type: "text", text: JSON.stringify(summaries) }]);
+  try { return JSON.parse(raw); }
+  catch {
+    const m = raw.match(/\{[\s\S]*\}/);
+    return m ? JSON.parse(m[0]) : null;
+  }
+}
+
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -412,18 +501,24 @@ export default function FuziaMetrics() {
   const [activeId, setActiveId] = useState(null);
   const [error, setError] = useState("");
 
-  const [mode, setMode] = useState("video");
+  const [pieceType, setPieceType] = useState("video");
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [notes, setNotes] = useState("");
+  const [tags, setTags] = useState([]); // [{group, value}]
+  const [tagRegistry, setTagRegistry] = useState(null); // { [group]: [values] }
   const [images, setImages] = useState([]);
   const [videoFile, setVideoFile] = useState(null);
   const [videoMeta, setVideoMeta] = useState(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState(null);
+  const [graphicFile, setGraphicFile] = useState(null);
+  const [graphicMeta, setGraphicMeta] = useState(null);
+  const [graphicPreviewUrl, setGraphicPreviewUrl] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [progress, setProgress] = useState({ step: "", pct: 0 });
   const [warnings, setWarnings] = useState([]);
   const [dragOver, setDragOver] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Load current user & entries
   useEffect(() => {
@@ -433,6 +528,7 @@ export default function FuziaMetrics() {
         if (savedUser) setCurrentUser(savedUser);
       } catch {}
       await refreshEntries();
+      await loadTagRegistry();
       setLoaded(true);
     })();
   }, []);
@@ -454,16 +550,46 @@ export default function FuziaMetrics() {
     } catch {}
   };
 
+  const loadTagRegistry = async () => {
+    // El registro global de tags se guarda en la clave "tag_registry".
+    // Si no existe todavía, arrancamos con las semillas definidas en TAG_GROUP_DEFS.
+    try {
+      const r = await storage.get("tag_registry");
+      if (r?.value) {
+        setTagRegistry(JSON.parse(r.value));
+        return;
+      }
+    } catch {}
+    const seed = {};
+    TAG_GROUP_DEFS.forEach(g => { seed[g.key] = [...g.seeds]; });
+    setTagRegistry(seed);
+  };
+
+  const addNewTagValue = async (groupKey, newValue) => {
+    // Agrega un tag nuevo al registro global si no existía.
+    const clean = newValue.trim();
+    if (!clean) return;
+    const current = tagRegistry || {};
+    const existing = current[groupKey] || [];
+    if (existing.some(v => v.toLowerCase() === clean.toLowerCase())) return;
+    const updated = { ...current, [groupKey]: [...existing, clean] };
+    setTagRegistry(updated);
+    try { await storage.set("tag_registry", JSON.stringify(updated)); } catch {}
+  };
+
   const selectUser = (name) => {
     if (name) localStorage.setItem("fuzia_current_user", name);
     else localStorage.removeItem("fuzia_current_user");
     setCurrentUser(name);
+    setMenuOpen(false);
   };
 
   const resetForm = () => {
-    setTitle(""); setCategory(CATEGORIES[0]); setNotes(""); setImages([]);
+    setTitle(""); setCategory(CATEGORIES[0]); setNotes(""); setImages([]); setTags([]);
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
     setVideoFile(null); setVideoMeta(null); setVideoPreviewUrl(null);
+    if (graphicPreviewUrl) URL.revokeObjectURL(graphicPreviewUrl);
+    setGraphicFile(null); setGraphicMeta(null); setGraphicPreviewUrl(null);
     setError(""); setWarnings([]); setProgress({ step: "", pct: 0 });
   };
 
@@ -492,20 +618,38 @@ export default function FuziaMetrics() {
     setVideoMeta({ duration: v.duration || 0, size: file.size, name: file.name, width: v.videoWidth, height: v.videoHeight, format });
   };
 
+  const handleGraphic = async (file) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { setError("Ese archivo no es una imagen."); return; }
+    if (file.size > 20 * 1024 * 1024) { setError("La imagen pesa más de 20MB."); return; }
+    setError("");
+    setGraphicFile(file);
+    if (graphicPreviewUrl) URL.revokeObjectURL(graphicPreviewUrl);
+    const url = URL.createObjectURL(file);
+    setGraphicPreviewUrl(url);
+    // Leer dimensiones para detectar formato/plataforma (misma lógica que para video pero sin duración)
+    const img = new window.Image();
+    img.src = url;
+    await new Promise((r) => { img.onload = r; setTimeout(r, 5000); });
+    const format = detectFormat(img.naturalWidth, img.naturalHeight, 0);
+    setGraphicMeta({ width: img.naturalWidth, height: img.naturalHeight, size: file.size, name: file.name, format, mediaType: file.type || "image/jpeg" });
+  };
+
   const handleDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
-    if (mode === "video") handleVideo(file);
-    else handleImages(e.dataTransfer.files);
+    if (pieceType === "video") handleVideo(file);
+    else if (pieceType === "graphic") handleGraphic(file);
   };
 
   const runAnalysis = async () => {
     if (!currentUser) { setError("Elegí quién sos primero."); return; }
     if (!title.trim()) { setError("Poné un título."); return; }
-    if (mode === "image" && images.length === 0) { setError("Subí al menos un frame."); return; }
-    if (mode === "video" && !videoFile) { setError("Subí un video."); return; }
+    if (pieceType === "video" && !videoFile) { setError("Subí un video."); return; }
+    if (pieceType === "graphic" && !graphicFile) { setError("Subí una imagen."); return; }
+    if (pieceType === "audio") { setError("El análisis de audio suelto todavía no está disponible."); return; }
 
     setAnalyzing(true);
     setError("");
@@ -521,10 +665,15 @@ export default function FuziaMetrics() {
       let thumb = null;
       let duration = null;
 
-      if (mode === "image") {
-        framesForClaude = images.map((img, i) => ({ time: i, base64: img.base64, mediaType: img.mediaType }));
-        thumb = images[0] ? `data:${images[0].mediaType};base64,${images[0].base64}` : null;
+      if (pieceType === "graphic") {
+        // Ruta gráfica: una sola imagen, sin frames/audio/cortes
+        setProgress({ step: "Preparando la imagen…", pct: 0.3 });
+        const base64 = await fileToBase64(graphicFile);
+        framesForClaude = [{ time: 0, base64, mediaType: graphicMeta?.mediaType || "image/jpeg" }];
+        thumb = `data:${graphicMeta?.mediaType || "image/jpeg"};base64,${base64}`;
+        setProgress({ step: "Enviando a Claude para evaluación…", pct: 0.9 });
       } else {
+        // Ruta video: pipeline completo (frames + audio + cortes)
         setProgress({ step: "Extrayendo frames del video…", pct: 0 });
         const numFrames = Math.min(10, Math.max(6, Math.floor((videoMeta?.duration || 30) / 8)));
         const extracted = await extractFramesFromVideo(videoFile, numFrames, (p) =>
@@ -561,8 +710,8 @@ export default function FuziaMetrics() {
         setProgress({ step: "Enviando a Claude para evaluación…", pct: 0.9 });
       }
 
-      const fmt = videoMeta?.format;
-      const technicalContext = mode === "video" ? `
+      const fmt = pieceType === "graphic" ? graphicMeta?.format : videoMeta?.format;
+      const technicalContext = pieceType === "video" ? `
 FORMATO Y PLATAFORMA DETECTADOS:
 - Aspecto: ${fmt?.aspect || "?"} (${fmt?.orientation || "?"})
 - Plataforma probable: ${fmt?.platform || "?"}
@@ -577,21 +726,33 @@ DATOS TÉCNICOS EXTRAÍDOS DEL VIDEO:
 - Nivel promedio de audio: ${audio?.meanRms || "n/a"}/100
 - Final del audio: ${audio?.tailSilent ? "termina en silencio" : "mantiene nivel"}
 - Distribución de cortes: ${cuts?.cutTimes ? formatCutDistribution(cuts.cutTimes, duration) : "n/a"}
-` : "";
+` : `
+FORMATO DE LA PIEZA GRÁFICA:
+- Aspecto: ${fmt?.aspect || "?"} (${fmt?.orientation || "?"})
+- Dimensiones: ${graphicMeta?.width}×${graphicMeta?.height}
+- Plataforma probable: ${fmt?.platform || "?"}
+`;
 
       const isSandbox = category === "Sandbox";
+      const isGraphic = pieceType === "graphic";
 
-      const systemPrompt = `Sos un panel de evaluación profesional de piezas audiovisuales para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
+      const tagsInPrompt = tags.length > 0
+        ? "TAGS: " + tags.map(t => `${t.value} (${TAG_GROUP_DEFS.find(g => g.key === t.group)?.label || t.group})`).join(", ")
+        : "TAGS: (sin tags)";
 
-${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craftQuality y originalidad por sobre métricas de conversión.` : ""}
+      const systemPrompt = `Sos un panel de evaluación profesional de piezas ${isGraphic ? "gráficas (imágenes estáticas: posters, key visuals, posts, thumbnails, gráfica de campaña)" : "audiovisuales"} para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
 
-Analizá las imágenes (${mode === "video" ? "frames clave extraídos del video" : "frames provistos"}) y los datos técnicos, y devolvé SOLO un objeto JSON válido, sin texto antes ni después:
+${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craft/composición y originalidad por sobre métricas de conversión.` : ""}
+
+Analizá ${isGraphic ? "la imagen provista (pieza gráfica única)" : "las imágenes (frames clave extraídos del video)"} y los datos técnicos, y devolvé SOLO un objeto JSON válido, sin texto antes ni después:
 
 {
   "scores": {
     "attention": <0-100>, "branding": <0-100>, "processingEase": <0-100>,
     "emotionalEngagement": <0-100>, "persuasion": <0-100 o null si es SNDBX>, "strategicFit": <0-100>,
-    "craftQuality": <0-100>, "musicSync": <0-100>, "pacing": <0-100>
+    ${isGraphic
+      ? `"composition": <0-100>, "colorType": <0-100>, "craftQuality": <0-100>`
+      : `"craftQuality": <0-100>, "musicSync": <0-100>, "pacing": <0-100>`}
   },
   "overallIndex": <0-100>,
   "summary": "<2-3 frases en español rioplatense, directo, sin adular>",
@@ -599,20 +760,22 @@ Analizá las imágenes (${mode === "video" ? "frames clave extraídos del video"
     "<metricKey de cualquier score por debajo de 60>": "<acción concreta y específica para mejorar esa métrica en esta pieza, 1 frase>"
   },
   "advice": [
-    {"priority": "prioritario", "area": "edición|creatividad|habilidad|tecnica_visual", "text": "<problema concreto + qué hacer, tono directo tipo 'esto está mal, arreglalo así' — sin vueltas, lenguaje simple y coloquial argentino>"},
-    {"priority": "puede_zafar", "area": "edición|creatividad|habilidad|tecnica_visual", "text": "<lo mismo pero para cosas que no rompen la pieza>"}
+    {"priority": "prioritario", "area": "${isGraphic ? "composicion|creatividad|habilidad|tecnica_visual" : "edición|creatividad|habilidad|tecnica_visual"}", "text": "<problema concreto + qué hacer, tono directo tipo 'esto está mal, arreglalo así' — sin vueltas, lenguaje simple y coloquial argentino>"},
+    {"priority": "puede_zafar", "area": "...", "text": "<lo mismo pero para cosas que no rompen la pieza>"}
   ],
-  "retentionCurve": [{"t": 0, "retention": 100}, {"t": <s>, "retention": <0-100>}, ...],
+  ${!isGraphic ? `"retentionCurve": [{"t": 0, "retention": 100}, {"t": <s>, "retention": <0-100>}, ...],
   "retentionDrops": [{"t": <s>, "reason": "<causa concreta>"}],
-  "musicNotes": "<1-2 frases sobre música y sync, o omitir si no hay datos>",
-  "pieceType": "<'showreel'|'ad'|'social'|'presentation'|'internal'|'sandbox'>"
+  "musicNotes": "<1-2 frases sobre música y sync, o omitir si no hay datos>",` : ""}
+  "pieceType": "<'showreel'|'ad'|'social'|'presentation'|'internal'|'sandbox'|'graphic'>"
 }
 
-"advice" debe tener entre 4 y 7 items combinando prioritario y puede_zafar, cubriendo distintas áreas (no solo edición) — señalá errores concretos de técnica visual (composición, color, iluminación, VFX) cuando los veas en los frames, no solo cortes y audio. El tono es "apto para cualquiera" — directo, sin jerga de agencia, como si se lo dijeras a un compañero de estudio, pero sin insultar ni ser cruel.
+"advice" debe tener entre 4 y 7 items combinando prioritario y puede_zafar, cubriendo distintas áreas (${isGraphic ? "composición, tipografía, color, jerarquía visual, no solo lo obvio" : "no solo edición"}) — señalá errores concretos de técnica visual cuando los veas, no solo lo obvio. El tono es "apto para cualquiera" — directo, sin jerga de agencia, como si se lo dijeras a un compañero de estudio, pero sin insultar ni ser cruel.
 
-Curva de retención: puntos cada 2-4s, realista tipo analytics de la plataforma detectada (te paso el benchmark en los datos técnicos). Ajustá la curva al benchmark de la plataforma — un video de 15s para Instagram Feed no se evalúa igual que un Reel de 30s ni un video de YouTube de 3min. Un hook débil en Reel/TikTok drop 100→45; en Feed drop 100→65; en YouTube drop 100→75.
+${!isGraphic ? `Curva de retención: puntos cada 2-4s, realista tipo analytics de la plataforma detectada (te paso el benchmark en los datos técnicos). Ajustá la curva al benchmark de la plataforma — un video de 15s para Instagram Feed no se evalúa igual que un Reel de 30s ni un video de YouTube de 3min. Un hook débil en Reel/TikTok drop 100→45; en Feed drop 100→65; en YouTube drop 100→75.
 
-Considerá el aspect ratio en tu evaluación: un video vertical se está mirando en celular (probablemente sin sonido inicialmente), un video landscape puede ser desktop/TV. Si es 4:5 o 9:16 y no tiene texto/gráfica clara sin audio, marcá riesgo. Si es 21:9 esperá calidad cinematográfica alta.
+Considerá el aspect ratio en tu evaluación: un video vertical se está mirando en celular (probablemente sin sonido inicialmente), un video landscape puede ser desktop/TV. Si es 4:5 o 9:16 y no tiene texto/gráfica clara sin audio, marcá riesgo. Si es 21:9 esperá calidad cinematográfica alta.` : `Para gráfica, tomá en cuenta jerarquía visual, contraste, legibilidad del texto (si hay), calidad de la imagen/render, uso del espacio negativo, coherencia del sistema visual, y la relación entre elementos. Si es un post de feed, ¿funciona a tamaño pequeño en el scroll? Si es un poster, ¿la jerarquía dirige el ojo bien?`}
+
+Los tags que Matt/Juli le pusieron a esta pieza (útiles para entender el contexto): ${tagsInPrompt}
 
 Sé exigente. No infles scores.`;
 
@@ -633,7 +796,7 @@ Sé exigente. No infles scores.`;
       // en la vista de resultados (player + scrubber de audio). Si falla,
       // seguimos igual — la pieza queda sin video jugable pero con el análisis completo.
       let videoUrl = null;
-      if (mode === "video" && videoFile) {
+      if (pieceType === "video" && videoFile) {
         setProgress({ step: "Guardando el video para reproducción…", pct: 0.95 });
         try {
           videoUrl = await storage.uploadVideo(`video_${Date.now()}_${videoFile.name}`, videoFile);
@@ -644,12 +807,16 @@ Sé exigente. No infles scores.`;
 
       const entry = {
         id: `entry_${Date.now()}`,
-        title, category, notes, mode, thumb, duration,
+        title, category, notes,
+        pieceType,           // "video" | "graphic" | "audio"
+        tags,                // [{group, value}]
+        mode: pieceType,     // legacy alias — algunas partes viejas del código todavía leen "mode"
+        thumb, duration,
         createdAt: Date.now(),
         author: currentUser,
-        format: videoMeta?.format || null,
+        format: fmt || null,
         videoUrl,
-        technical: mode === "video" ? {
+        technical: pieceType === "video" ? {
           bpm: audio?.bpm, syncRatio, cutCount: cuts?.cutTimes?.length,
           dynamicRange: audio?.dynamicRange, tailSilent: audio?.tailSilent,
           audioEnvelope: audio?.envelope?.filter((_, i) => i % 2 === 0),
@@ -689,6 +856,7 @@ Sé exigente. No infles scores.`;
     return (
       <div style={{ minHeight: "100vh", background: BG, color: TEXT, fontFamily: "'Neue Haas Grotesk','Helvetica Neue',Arial,sans-serif", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
         <div style={{ maxWidth: 380, width: "100%", textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><FuziaLogo size={40} /></div>
           <div style={{ fontSize: 11, letterSpacing: "0.2em", opacity: 0.5, marginBottom: 4 }}>FUZIA STUDIO</div>
           <div style={{ fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em", marginBottom: 8 }}>Panel de Métricas</div>
           <div style={{ fontSize: 13, opacity: 0.6, marginBottom: 40 }}>Elegí quién sos para continuar</div>
@@ -742,17 +910,25 @@ Sé exigente. No infles scores.`;
 
       {/* HEADER */}
       <header style={{ borderBottom: `1px solid ${BORDER}`, padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", background: BG, position: "sticky", top: 0, zIndex: 10 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+          <button
+            onClick={() => setMenuOpen(true)}
+            aria-label="Abrir menú"
+            style={{ background: "transparent", border: "none", color: TEXT, cursor: "pointer", padding: 6, display: "flex", alignItems: "center", gap: 10 }}
+          >
+            <MenuIcon size={18} />
+            <FuziaLogo size={22} />
+          </button>
           <div>
             <div style={{ fontSize: 10, letterSpacing: "0.2em", opacity: 0.5, fontWeight: 700 }}>FUZIA STUDIO</div>
             <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 8 }}>
               Panel de Métricas
-              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.2</span>
+              <span style={{ background: ACCENT, color: "#fff", fontSize: 9, padding: "2px 6px", letterSpacing: "0.05em", fontWeight: 700 }}>v3.4</span>
             </div>
           </div>
         </div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <button onClick={() => selectUser(null)} style={{ background: "transparent", border: `1px solid ${BORDER}`, color: TEXT_DIM, padding: "8px 12px", fontSize: 12, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+          <button onClick={() => setMenuOpen(true)} style={{ background: "transparent", border: `1px solid ${BORDER}`, color: TEXT_DIM, padding: "8px 12px", fontSize: 12, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
             <User size={13} /> {currentUser}
           </button>
           {view !== "new" && (
@@ -762,6 +938,18 @@ Sé exigente. No infles scores.`;
           )}
         </div>
       </header>
+
+      {/* SIDE MENU */}
+      {menuOpen && (
+        <SideMenu
+          currentUser={currentUser}
+          entriesCount={entries.length}
+          onGoBiblioteca={() => { setMenuOpen(false); setView("dashboard"); setActiveId(null); }}
+          onGoStudio={() => { setMenuOpen(false); setView("studio"); setActiveId(null); }}
+          onSwitchUser={() => selectUser(null)}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
 
       <main style={{ maxWidth: 1100, margin: "0 auto", padding: "28px 28px 80px" }}>
         {!loaded && (<div style={{ textAlign: "center", padding: 60, opacity: 0.5 }}><Loader2 className="fz-spin" size={24} /></div>)}
@@ -844,8 +1032,22 @@ Sé exigente. No infles scores.`;
               {/* LEFT: metadata */}
               <div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
-                  <button className={`fz-tab ${mode === "video" ? "active" : ""}`} onClick={() => setMode("video")}><Film size={14} /> Video MP4</button>
-                  <button className={`fz-tab ${mode === "image" ? "active" : ""}`} onClick={() => setMode("image")}><ImageIcon size={14} /> Frames</button>
+                  {PIECE_TYPES.map(pt => {
+                    const Icon = pt.icon;
+                    const isActive = pieceType === pt.key;
+                    return (
+                      <button
+                        key={pt.key}
+                        className={`fz-tab ${isActive ? "active" : ""}`}
+                        onClick={() => !pt.disabled && setPieceType(pt.key)}
+                        disabled={pt.disabled}
+                        style={pt.disabled ? { opacity: 0.4, cursor: "not-allowed" } : {}}
+                        title={pt.hint || ""}
+                      >
+                        <Icon size={14} /> {pt.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>TÍTULO</label>
@@ -855,6 +1057,16 @@ Sé exigente. No infles scores.`;
                 <select className="fz-input" style={{ marginBottom: 20 }} value={category} onChange={(e) => setCategory(e.target.value)}>
                   {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
+
+                <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>TAGS</label>
+                <div style={{ marginBottom: 20 }}>
+                  <TagPicker
+                    tags={tags}
+                    onChange={setTags}
+                    registry={tagRegistry || {}}
+                    onAddNew={addNewTagValue}
+                  />
+                </div>
 
                 <label style={{ fontSize: 10, fontWeight: 700, opacity: 0.55, letterSpacing: "0.1em" }}>CONTEXTO (opcional)</label>
                 <textarea className="fz-input" style={{ marginBottom: 20, minHeight: 90, resize: "vertical" }} value={notes} onChange={(e) => setNotes(e.target.value)}
@@ -890,7 +1102,7 @@ Sé exigente. No infles scores.`;
 
               {/* RIGHT: upload / preview */}
               <div>
-                {mode === "video" ? (
+                {pieceType === "video" && (
                   videoFile && videoPreviewUrl ? (
                     <div>
                       <div style={{ position: "relative", background: "#000", marginBottom: 12 }}>
@@ -932,29 +1144,54 @@ Sé exigente. No infles scores.`;
                       <input type="file" accept="video/*" style={{ display: "none" }} onChange={(e) => handleVideo(e.target.files?.[0])} />
                     </label>
                   )
-                ) : (
-                  <div>
+                )}
+
+                {pieceType === "graphic" && (
+                  graphicFile && graphicPreviewUrl ? (
+                    <div>
+                      <div style={{ position: "relative", background: "#000", marginBottom: 12 }}>
+                        <img src={graphicPreviewUrl} alt="" style={{ width: "100%", display: "block", maxHeight: 520, objectFit: "contain", background: "#000" }} />
+                        {!analyzing && (
+                          <button onClick={() => { setGraphicFile(null); setGraphicMeta(null); if (graphicPreviewUrl) URL.revokeObjectURL(graphicPreviewUrl); setGraphicPreviewUrl(null); }}
+                            style={{ position: "absolute", top: 8, right: 8, background: "rgba(0,0,0,0.7)", color: "#fff", border: "none", width: 30, height: 30, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                            <X size={16} />
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 12, color: TEXT_DIM, display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
+                        <span>{graphicFile.name}</span>
+                        {graphicMeta && <span>{graphicMeta.width}×{graphicMeta.height}</span>}
+                        <span>{(graphicFile.size / 1024 / 1024).toFixed(1)}MB</span>
+                      </div>
+                      {graphicMeta?.format && (
+                        <div style={{ border: `1px solid ${ACCENT}`, padding: "10px 12px", background: `${ACCENT}15` }}>
+                          <div style={{ fontSize: 10, color: ACCENT, fontWeight: 700, letterSpacing: "0.1em", marginBottom: 4 }}>FORMATO DETECTADO</div>
+                          <div style={{ fontSize: 14, fontWeight: 700 }}>{graphicMeta.format.aspect} · {graphicMeta.format.platform}</div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
                     <label className={`fz-drop ${dragOver ? "over" : ""}`}
                       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
                       onDragLeave={() => setDragOver(false)}
                       onDrop={handleDrop}
-                      style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px 20px", textAlign: "center", cursor: "pointer", marginBottom: 12 }}>
-                      <Upload size={26} style={{ opacity: 0.4, marginBottom: 10 }} />
-                      <div style={{ fontSize: 14, fontWeight: 700 }}>Arrastrá frames o hacé click</div>
-                      <div style={{ fontSize: 11, opacity: 0.5, marginTop: 4 }}>hasta 4 imágenes</div>
-                      <input type="file" accept="image/*" multiple style={{ display: "none" }} onChange={(e) => handleImages(e.target.files)} />
+                      style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "60px 20px", textAlign: "center", cursor: "pointer", minHeight: 320 }}>
+                      <Upload size={32} style={{ opacity: 0.4, marginBottom: 12 }} />
+                      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>Arrastrá la imagen acá</div>
+                      <div style={{ fontSize: 12, opacity: 0.5, marginBottom: 12 }}>o hacé click para elegir</div>
+                      <div style={{ fontSize: 11, opacity: 0.4, maxWidth: 260 }}>
+                        JPG, PNG, WEBP hasta 20MB · posters, key visuals, posts, thumbnails
+                      </div>
+                      <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => handleGraphic(e.target.files?.[0])} />
                     </label>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
-                      {images.map((img, i) => (
-                        <div key={i} style={{ position: "relative", aspectRatio: "1 / 1" }}>
-                          <img src={`data:${img.mediaType};base64,${img.base64}`} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                          <button onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
-                            style={{ position: "absolute", top: 4, right: 4, background: "rgba(0,0,0,0.7)", color: "#fff", border: "none", width: 22, height: 22, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                  )
+                )}
+
+                {pieceType === "audio" && (
+                  <div className="fz-card" style={{ padding: "60px 20px", textAlign: "center", opacity: 0.5 }}>
+                    <Music size={32} style={{ marginBottom: 12 }} />
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Análisis de audio suelto</div>
+                    <div style={{ fontSize: 11, marginTop: 6 }}>Próximamente — jingles, tracks, voice-overs.</div>
                   </div>
                 )}
               </div>
@@ -965,6 +1202,14 @@ Sé exigente. No infles scores.`;
         {/* DETAIL */}
         {view === "detail" && active && (
           <DetailView active={active} deleteEntry={deleteEntry} onBack={() => { setView("dashboard"); setActiveId(null); }} />
+        )}
+
+        {view === "studio" && (
+          <StudioDashboard
+            entries={entries}
+            onBack={() => setView("dashboard")}
+            onOpenEntry={(id) => { setActiveId(id); setView("detail"); }}
+          />
         )}
       </main>
     </div>
@@ -1027,11 +1272,14 @@ const ADVICE_AREA_LABEL = {
 
 function DetailView({ active, deleteEntry, onBack }) {
   const t = active.technical;
+  const isGraphic = active.pieceType === "graphic" || active.mode === "graphic";
   const avgRetention = active.retentionCurve?.length
     ? Math.round(active.retentionCurve.reduce((a, b) => a + b.retention, 0) / active.retentionCurve.length)
     : null;
   const qualLabel = qualitativeLabel(active.overallIndex);
   const isSandbox = active.category === "Sandbox";
+  const metricsToShow = isGraphic ? METRIC_KEYS_GRAPHIC : METRIC_KEYS;
+  const additionalToShow = isGraphic ? ADDITIONAL_METRICS_GRAPHIC : ADDITIONAL_METRICS_VIDEO;
 
   const prioritario = (active.advice || []).filter(a => a.priority === "prioritario");
   const puedeZafar = (active.advice || []).filter(a => a.priority === "puede_zafar");
@@ -1043,15 +1291,22 @@ function DetailView({ active, deleteEntry, onBack }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4, gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.05em" }}>
-            {active.category} · por {active.author || "?"}
+            {active.category} · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
           </div>
           <div style={{ fontSize: 24, fontWeight: 800, wordBreak: "break-word" }}>{active.title}</div>
-          {active.format && (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, marginTop: 8, padding: "6px 10px", background: `${ACCENT}15`, border: `1px solid ${ACCENT}40` }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: ACCENT }}>{active.format.aspect}</span>
-              <span style={{ fontSize: 11, opacity: 0.8 }}>{active.format.platform}</span>
-            </div>
-          )}
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 8 }}>
+            {active.format && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", background: `${ACCENT}15`, border: `1px solid ${ACCENT}40` }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: ACCENT }}>{active.format.aspect}</span>
+                <span style={{ fontSize: 11, opacity: 0.8 }}>{active.format.platform}</span>
+              </div>
+            )}
+            {(active.tags || []).map((tg, i) => (
+              <span key={i} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, padding: "5px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <TagIcon size={10} style={{ opacity: 0.5 }} /> {tg.value}
+              </span>
+            ))}
+          </div>
           {active.notes && <div style={{ fontSize: 13, opacity: 0.6, marginTop: 8, maxWidth: 640 }}>{active.notes}</div>}
         </div>
         <button onClick={() => { if (confirm("¿Eliminar esta pieza?")) deleteEntry(active.id); }}
@@ -1062,10 +1317,17 @@ function DetailView({ active, deleteEntry, onBack }) {
         </button>
       </div>
 
-      {/* VIDEO PLAYER */}
-      {active.videoUrl && (
+      {/* VIDEO PLAYER (solo video) */}
+      {!isGraphic && active.videoUrl && (
         <div style={{ marginTop: 16, background: "#000" }}>
           <video src={active.videoUrl} controls playsInline style={{ width: "100%", maxHeight: 460, display: "block" }} />
+        </div>
+      )}
+
+      {/* GRÁFICA - imagen completa */}
+      {isGraphic && active.thumb && (
+        <div style={{ marginTop: 16, background: "#000", display: "flex", justifyContent: "center" }}>
+          <img src={active.thumb} alt="" style={{ width: "100%", maxHeight: 600, objectFit: "contain", display: "block" }} />
         </div>
       )}
 
@@ -1101,7 +1363,8 @@ function DetailView({ active, deleteEntry, onBack }) {
         </div>
       </div>
 
-      {/* TELEMETRY GRID */}
+      {/* TELEMETRY GRID — solo video */}
+      {!isGraphic && (
       <div style={{
         display: "grid",
         gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
@@ -1127,9 +1390,10 @@ function DetailView({ active, deleteEntry, onBack }) {
             hint={t.dynamicRange > 15 ? "bien dinámico" : t.dynamicRange > 8 ? "moderado" : "muy comprimido"} />
         )}
       </div>
+      )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginTop: 28 }} className="fz-two-col">
-        {active.retentionCurve?.length > 0 && (
+      <div style={{ display: "grid", gridTemplateColumns: isGraphic ? "1fr" : "1fr 1fr", gap: 20, marginTop: 28 }} className="fz-two-col">
+        {!isGraphic && active.retentionCurve?.length > 0 && (
           <div className="fz-card" style={{ padding: "18px 14px" }}>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 12, display: "flex", alignItems: "center", gap: 6, padding: "0 6px" }}>
               <Activity size={14} /> CURVA DE RETENCIÓN ESTIMADA
@@ -1155,7 +1419,7 @@ function DetailView({ active, deleteEntry, onBack }) {
         <div className="fz-card" style={{ padding: 16 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 6 }}>DIAGNÓSTICO POR MÉTRICA</div>
           <ResponsiveContainer width="100%" height={220}>
-            <RadarChart data={METRIC_KEYS.map(m => ({ metric: m.label, value: active.scores?.[m.key] ?? 0 }))}>
+            <RadarChart data={metricsToShow.map(m => ({ metric: m.label, value: active.scores?.[m.key] ?? 0 }))}>
               <PolarGrid stroke={BORDER} />
               <PolarAngleAxis dataKey="metric" tick={{ fontSize: 10, fill: TEXT }} />
               <Radar dataKey="value" stroke={ACCENT} fill={ACCENT} fillOpacity={0.35} />
@@ -1164,7 +1428,7 @@ function DetailView({ active, deleteEntry, onBack }) {
         </div>
       </div>
 
-      {active.retentionDrops?.length > 0 && (
+      {!isGraphic && active.retentionDrops?.length > 0 && (
         <div style={{ marginTop: 20 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 8 }}>PUNTOS DE FUGA</div>
           {active.retentionDrops.map((d, i) => (
@@ -1205,7 +1469,7 @@ function DetailView({ active, deleteEntry, onBack }) {
 
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>MÉTRICAS ADICIONALES</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px 28px" }} className="fz-two-col">
-          {ADDITIONAL_METRICS.map((m) => {
+          {additionalToShow.map((m) => {
             const v = active.scores?.[m.key];
             if (v == null) return null;
             const tip = active.metricTips?.[m.key];
@@ -1281,6 +1545,429 @@ function DetailView({ active, deleteEntry, onBack }) {
           <div style={{ marginTop: 20 }}>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 6 }}>MÚSICA</div>
             <div style={{ fontSize: 13, lineHeight: 1.5 }}>{active.musicNotes}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- TAG PICKER ----------
+function TagPicker({ tags, onChange, registry, onAddNew }) {
+  const [openGroup, setOpenGroup] = useState(null);
+  const [newValue, setNewValue] = useState("");
+
+  const isSelected = (group, value) =>
+    tags.some(t => t.group === group && t.value.toLowerCase() === value.toLowerCase());
+
+  const toggle = (group, value) => {
+    if (isSelected(group, value)) {
+      onChange(tags.filter(t => !(t.group === group && t.value.toLowerCase() === value.toLowerCase())));
+    } else {
+      onChange([...tags, { group, value }]);
+    }
+  };
+
+  const submitNew = async (group) => {
+    if (!newValue.trim()) return;
+    await onAddNew(group, newValue);
+    onChange([...tags, { group, value: newValue.trim() }]);
+    setNewValue("");
+  };
+
+  return (
+    <div>
+      {tags.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+          {tags.map((tg, i) => (
+            <span key={i} style={{ background: `${ACCENT}25`, color: ACCENT, border: `1px solid ${ACCENT}60`, padding: "5px 8px 5px 10px", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {tg.value}
+              <button onClick={() => onChange(tags.filter((_, j) => j !== i))}
+                style={{ background: "transparent", border: "none", color: ACCENT, cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}>
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {TAG_GROUP_DEFS.map(g => (
+          <button key={g.key}
+            onClick={() => setOpenGroup(openGroup === g.key ? null : g.key)}
+            style={{
+              background: openGroup === g.key ? SURFACE_2 : "transparent",
+              border: `1px solid ${openGroup === g.key ? ACCENT : BORDER}`,
+              color: openGroup === g.key ? ACCENT : TEXT_DIM,
+              padding: "6px 10px", fontSize: 11, letterSpacing: "0.05em", textTransform: "uppercase", fontWeight: 700, cursor: "pointer",
+            }}>
+            + {g.label}
+          </button>
+        ))}
+      </div>
+      {openGroup && (
+        <div style={{ marginTop: 12, padding: 12, background: SURFACE_2, border: `1px solid ${BORDER}` }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+            {(registry[openGroup] || []).map(v => (
+              <button key={v} onClick={() => toggle(openGroup, v)}
+                style={{
+                  background: isSelected(openGroup, v) ? ACCENT : "transparent",
+                  border: `1px solid ${isSelected(openGroup, v) ? ACCENT : BORDER}`,
+                  color: isSelected(openGroup, v) ? "#fff" : TEXT,
+                  padding: "5px 10px", fontSize: 12, cursor: "pointer",
+                }}>
+                {v}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              value={newValue}
+              onChange={(e) => setNewValue(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitNew(openGroup); } }}
+              placeholder="+ nuevo tag"
+              style={{ flex: 1, background: BG, border: `1px solid ${BORDER}`, padding: "6px 10px", fontSize: 12, color: TEXT, fontFamily: "inherit" }}
+            />
+            <button onClick={() => submitNew(openGroup)}
+              style={{ background: ACCENT, color: "#fff", border: "none", padding: "6px 12px", fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", cursor: "pointer" }}>
+              Agregar
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- SIDE MENU ----------
+function SideMenu({ currentUser, entriesCount, onGoBiblioteca, onGoStudio, onSwitchUser, onClose }) {
+  return (
+    <>
+      <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 90 }} />
+      <aside style={{
+        position: "fixed", top: 0, left: 0, bottom: 0, width: 280, background: SURFACE, borderRight: `1px solid ${BORDER}`,
+        zIndex: 100, padding: 22, display: "flex", flexDirection: "column",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 28 }}>
+          <FuziaLogo size={26} />
+          <button onClick={onClose} style={{ background: "transparent", border: "none", color: TEXT, cursor: "pointer" }}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div style={{ marginBottom: 8, fontSize: 10, opacity: 0.5, letterSpacing: "0.12em", fontWeight: 700 }}>NAVEGACIÓN</div>
+        <button onClick={onGoBiblioteca}
+          style={{ display: "flex", alignItems: "center", gap: 12, background: "transparent", border: "none", color: TEXT, padding: "12px 8px", cursor: "pointer", textAlign: "left", fontSize: 14, borderBottom: `1px solid ${BORDER}` }}>
+          <Layers size={16} /> Biblioteca <span style={{ opacity: 0.5, fontSize: 12, marginLeft: "auto" }}>{entriesCount}</span>
+        </button>
+        <button onClick={onGoStudio}
+          style={{ display: "flex", alignItems: "center", gap: 12, background: "transparent", border: "none", color: TEXT, padding: "12px 8px", cursor: "pointer", textAlign: "left", fontSize: 14, borderBottom: `1px solid ${BORDER}` }}>
+          <LayoutDashboard size={16} /> Dashboard del estudio
+        </button>
+
+        <div style={{ marginTop: 32, marginBottom: 8, fontSize: 10, opacity: 0.5, letterSpacing: "0.12em", fontWeight: 700 }}>CUENTA</div>
+        <div style={{ padding: "12px 8px", fontSize: 13, opacity: 0.7, borderBottom: `1px solid ${BORDER}` }}>
+          Sos <strong style={{ color: TEXT }}>{currentUser}</strong>
+        </div>
+        <button onClick={onSwitchUser}
+          style={{ display: "flex", alignItems: "center", gap: 12, background: "transparent", border: "none", color: TEXT_DIM, padding: "12px 8px", cursor: "pointer", textAlign: "left", fontSize: 13 }}>
+          <User size={14} /> Cambiar de usuario
+        </button>
+      </aside>
+    </>
+  );
+}
+
+// ---------- STUDIO DASHBOARD ----------
+function StudioDashboard({ entries, onBack, onOpenEntry }) {
+  const [patterns, setPatterns] = useState(null);
+  const [patternsLoading, setPatternsLoading] = useState(false);
+  const [patternsError, setPatternsError] = useState("");
+  const [patternsUpdatedAt, setPatternsUpdatedAt] = useState(null);
+
+  useEffect(() => {
+    // Cargar el último análisis de patrones cacheado (si existe)
+    (async () => {
+      try {
+        const r = await storage.get("studio_patterns");
+        if (r?.value) {
+          const parsed = JSON.parse(r.value);
+          setPatterns(parsed.data);
+          setPatternsUpdatedAt(parsed.updatedAt);
+        }
+      } catch {}
+    })();
+  }, []);
+
+  const runPatternAnalysis = async () => {
+    setPatternsLoading(true);
+    setPatternsError("");
+    try {
+      const result = await analyzeStudioPatterns(entries);
+      if (!result) throw new Error("Sin respuesta");
+      setPatterns(result);
+      const stamp = Date.now();
+      setPatternsUpdatedAt(stamp);
+      try {
+        await storage.set("studio_patterns", JSON.stringify({ data: result, updatedAt: stamp }));
+      } catch {}
+    } catch (e) {
+      setPatternsError("No se pudo generar el análisis. Probá de nuevo en un momento.");
+    } finally {
+      setPatternsLoading(false);
+    }
+  };
+
+  if (!entries.length) {
+    return (
+      <div>
+        <button className="fz-btn-ghost fz-btn" style={{ marginBottom: 22 }} onClick={onBack}>Volver</button>
+        <div style={{ textAlign: "center", padding: 60, opacity: 0.5 }}>
+          <LayoutDashboard size={40} style={{ marginBottom: 12 }} />
+          <div>El dashboard del estudio se llena cuando tengan al menos una pieza analizada.</div>
+        </div>
+      </div>
+    );
+  }
+
+  // Métricas agregadas
+  const total = entries.length;
+  const avgIndex = Math.round(entries.reduce((a, e) => a + (e.overallIndex || 0), 0) / total);
+  const byCategory = {};
+  const byPieceType = { video: 0, graphic: 0, audio: 0 };
+  const tagCount = {};
+  const weakMetrics = {};
+  const byAuthor = {};
+  const sortedByDate = [...entries].sort((a, b) => a.createdAt - b.createdAt);
+  const trendData = sortedByDate.map((e, i) => ({ n: i + 1, idx: e.overallIndex, title: e.title }));
+
+  entries.forEach(e => {
+    byCategory[e.category] = (byCategory[e.category] || 0) + 1;
+    const pt = e.pieceType || e.mode || "video";
+    if (byPieceType[pt] != null) byPieceType[pt]++;
+    byAuthor[e.author || "?"] = (byAuthor[e.author || "?"] || 0) + 1;
+    (e.tags || []).forEach(tg => {
+      tagCount[tg.value] = (tagCount[tg.value] || 0) + 1;
+    });
+    // métricas débiles: cualquier score < 55 cuenta
+    Object.entries(e.scores || {}).forEach(([k, v]) => {
+      if (v != null && v < 55) weakMetrics[k] = (weakMetrics[k] || 0) + 1;
+    });
+  });
+
+  const topTags = Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const topWeak = Object.entries(weakMetrics).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const metricLabel = (k) => METRIC_KEYS_GRAPHIC.find(m => m.key === k)?.label || METRIC_KEYS.find(m => m.key === k)?.label || k;
+
+  // Piezas top / bottom
+  const top3 = [...entries].sort((a, b) => (b.overallIndex || 0) - (a.overallIndex || 0)).slice(0, 3);
+  const bottom3 = [...entries].sort((a, b) => (a.overallIndex || 0) - (b.overallIndex || 0)).slice(0, 3);
+
+  return (
+    <div>
+      <button className="fz-btn-ghost fz-btn" style={{ marginBottom: 22 }} onClick={onBack}>Volver</button>
+
+      <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.12em", marginBottom: 4 }}>DASHBOARD</div>
+      <div style={{ fontSize: 28, fontWeight: 800, marginBottom: 22 }}>Panorama del estudio</div>
+
+      {/* KPIs top */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 28 }}>
+        <TelemetryCard label="Piezas analizadas" value={total} icon={Layers} valueColor={TEXT} />
+        <TelemetryCard label="Índice promedio" value={avgIndex} barValue={avgIndex} icon={Activity} />
+        <TelemetryCard label="Videos" value={byPieceType.video} icon={Film} valueColor={TEXT} />
+        <TelemetryCard label="Gráficas" value={byPieceType.graphic} icon={ImageIcon} valueColor={TEXT} />
+      </div>
+
+      {/* Tendencia */}
+      {trendData.length > 1 && (
+        <div className="fz-card" style={{ padding: "22px 18px 12px", marginBottom: 24 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
+            <TrendingUp size={14} /> ÍNDICE GENERAL — TENDENCIA
+          </div>
+          <ResponsiveContainer width="100%" height={180}>
+            <LineChart data={trendData}>
+              <CartesianGrid strokeDasharray="2 4" stroke={BORDER} vertical={false} />
+              <XAxis dataKey="n" tick={{ fontSize: 10, fill: TEXT_DIM }} axisLine={{ stroke: BORDER }} tickLine={false} />
+              <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: TEXT_DIM }} axisLine={false} tickLine={false} width={30} />
+              <Tooltip contentStyle={{ fontSize: 12, background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 0, color: TEXT }} formatter={(v) => [`${v}`, "Índice"]} labelFormatter={(l) => `Pieza #${l}`} />
+              <Line type="monotone" dataKey="idx" stroke={ACCENT} strokeWidth={2.5} dot={{ r: 4, fill: ACCENT }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      {/* Grid: Categorías + Métricas débiles */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 24 }} className="fz-two-col">
+        <div className="fz-card" style={{ padding: 18 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>DISTRIBUCIÓN POR CATEGORÍA</div>
+          {Object.entries(byCategory).sort((a, b) => b[1] - a[1]).map(([cat, count]) => {
+            const pct = Math.round((count / total) * 100);
+            return (
+              <div key={cat} style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span>{cat}</span>
+                  <span style={{ opacity: 0.6 }}>{count} · {pct}%</span>
+                </div>
+                <SegmentBar value={pct} segments={20} height={5} color={ACCENT} />
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="fz-card" style={{ padding: 18 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>MÉTRICAS QUE MÁS CUESTAN</div>
+          {topWeak.length === 0 ? (
+            <div style={{ fontSize: 12, opacity: 0.5 }}>Ninguna métrica está apareciendo consistentemente débil — buen síntoma.</div>
+          ) : (
+            topWeak.map(([k, n]) => (
+              <div key={k} style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                  <span>{metricLabel(k)}</span>
+                  <span style={{ opacity: 0.6 }}>{n} de {total} piezas</span>
+                </div>
+                <SegmentBar value={Math.round((n / total) * 100)} segments={20} height={5} color={WARN} />
+              </div>
+            ))
+          )}
+          <div style={{ fontSize: 10, opacity: 0.5, marginTop: 8 }}>Cuenta piezas donde el score fue menor a 55.</div>
+        </div>
+      </div>
+
+      {/* Tags */}
+      {topTags.length > 0 && (
+        <div className="fz-card" style={{ padding: 18, marginBottom: 24 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>TAGS MÁS USADOS</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {topTags.map(([tag, count]) => (
+              <span key={tag} style={{ background: SURFACE_2, border: `1px solid ${BORDER}`, padding: "5px 10px", fontSize: 12 }}>
+                {tag} <span style={{ opacity: 0.5, marginLeft: 4 }}>×{count}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Top / Bottom */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 24 }} className="fz-two-col">
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", color: OK, marginBottom: 10 }}>MEJORES PIEZAS</div>
+          {top3.map(e => (
+            <button key={e.id} onClick={() => onOpenEntry(e.id)} className="fz-card"
+              style={{ display: "flex", gap: 10, padding: 10, marginBottom: 6, alignItems: "center", cursor: "pointer", color: TEXT, textAlign: "left", width: "100%" }}>
+              {e.thumb && <img src={e.thumb} alt="" style={{ width: 44, height: 44, objectFit: "cover", flexShrink: 0 }} />}
+              <div style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
+                <div style={{ fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}</div>
+                <div style={{ fontSize: 10, opacity: 0.5 }}>{e.category}</div>
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: scoreColor(e.overallIndex) }}>{e.overallIndex}</div>
+            </button>
+          ))}
+        </div>
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", color: ACCENT, marginBottom: 10 }}>PARA REVISITAR</div>
+          {bottom3.map(e => (
+            <button key={e.id} onClick={() => onOpenEntry(e.id)} className="fz-card"
+              style={{ display: "flex", gap: 10, padding: 10, marginBottom: 6, alignItems: "center", cursor: "pointer", color: TEXT, textAlign: "left", width: "100%" }}>
+              {e.thumb && <img src={e.thumb} alt="" style={{ width: 44, height: 44, objectFit: "cover", flexShrink: 0 }} />}
+              <div style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
+                <div style={{ fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}</div>
+                <div style={{ fontSize: 10, opacity: 0.5 }}>{e.category}</div>
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: scoreColor(e.overallIndex) }}>{e.overallIndex}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Autores */}
+      {Object.keys(byAuthor).length > 1 && (
+        <div className="fz-card" style={{ padding: 18 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>APORTE POR AUTOR</div>
+          {Object.entries(byAuthor).sort((a, b) => b[1] - a[1]).map(([author, count]) => (
+            <div key={author} style={{ marginBottom: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                <span>{author}</span>
+                <span style={{ opacity: 0.6 }}>{count} pieza{count !== 1 ? "s" : ""}</span>
+              </div>
+              <SegmentBar value={Math.round((count / total) * 100)} segments={20} height={5} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* MÁS ALLÁ DEL VIDEO — patrones a nivel estudio */}
+      <div style={{ marginTop: 32, padding: 22, background: SURFACE_2, border: `1px solid ${BORDER}` }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 8 }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55 }}>MÁS ALLÁ DEL VIDEO</div>
+            <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>Patrones a nivel estudio</div>
+            <div style={{ fontSize: 12, opacity: 0.6, marginTop: 4, maxWidth: 560 }}>
+              No una pieza sola — qué está mostrando el conjunto del trabajo reciente sobre cómo está el estudio.
+            </div>
+          </div>
+          <button className="fz-btn" onClick={runPatternAnalysis} disabled={patternsLoading || entries.length < 2}>
+            {patternsLoading ? <><Loader2 size={14} className="fz-spin" /> Analizando…</> : (patterns ? "Actualizar análisis" : "Analizar el estudio")}
+          </button>
+        </div>
+
+        {patternsUpdatedAt && (
+          <div style={{ fontSize: 10, opacity: 0.4, marginBottom: 12 }}>
+            Último análisis: {new Date(patternsUpdatedAt).toLocaleString("es-AR")} · basado en {Math.min(entries.length, 25)} piezas
+          </div>
+        )}
+        {entries.length < 2 && (
+          <div style={{ fontSize: 12, opacity: 0.5, marginTop: 12 }}>
+            Cuando tengan al menos 2-3 piezas analizadas, este bloque va a poder cruzar los datos y sacar patrones.
+          </div>
+        )}
+        {patternsError && (
+          <div style={{ color: ACCENT, fontSize: 13, marginTop: 12, display: "flex", gap: 6, alignItems: "flex-start" }}>
+            <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} /> {patternsError}
+          </div>
+        )}
+
+        {patterns && !patternsLoading && (
+          <div style={{ marginTop: 20 }}>
+            {patterns.estudio_hoy && (
+              <div style={{ padding: 16, background: BG, border: `1px solid ${BORDER}`, marginBottom: 20 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55, marginBottom: 8 }}>DÓNDE ESTÁ FUZIA HOY</div>
+                <div style={{ fontSize: 14, lineHeight: 1.55 }}>{patterns.estudio_hoy}</div>
+              </div>
+            )}
+
+            {patterns.patterns?.length > 0 && (
+              <div style={{ marginBottom: 20 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55, marginBottom: 12 }}>PATRONES DETECTADOS</div>
+                {patterns.patterns.map((p, i) => {
+                  const kindColor = p.kind === "fortaleza" ? OK : p.kind === "debilidad" ? ACCENT : WARN;
+                  const kindLabel = p.kind === "fortaleza" ? "FORTALEZA" : p.kind === "debilidad" ? "DEBILIDAD" : "TENDENCIA";
+                  return (
+                    <div key={i} className="fz-card" style={{ padding: 14, marginBottom: 8, borderLeft: `3px solid ${kindColor}` }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6, gap: 12, flexWrap: "wrap" }}>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>{p.title}</div>
+                        <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.1em", color: kindColor }}>{kindLabel}</div>
+                      </div>
+                      <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 8, opacity: 0.85 }}>{p.text}</div>
+                      {p.actionable && (
+                        <div style={{ fontSize: 12, lineHeight: 1.4, padding: "8px 10px", background: `${kindColor}12`, borderLeft: `2px solid ${kindColor}` }}>
+                          💡 {p.actionable}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {patterns.que_priorizar?.length > 0 && (
+              <div style={{ padding: 16, background: BG, border: `1px solid ${ACCENT}` }}>
+                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.12em", color: ACCENT, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+                  <Zap size={11} /> QUÉ PRIORIZAR EN LAS PRÓXIMAS PIEZAS
+                </div>
+                <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+                  {patterns.que_priorizar.map((p, i) => <li key={i}>{p}</li>)}
+                </ol>
+              </div>
+            )}
           </div>
         )}
       </div>
