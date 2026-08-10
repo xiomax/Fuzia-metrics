@@ -55,3 +55,4 @@ El pipeline (extracción de frames, audio, detección de cortes) corre
   video (H.264/AAC anda siempre; HEVC puede fallar en algunos navegadores)
 - Correr esto en producción (fuera del preview de Claude) resuelve el
   problema de sandbox que vieron con Story.mp4
+
