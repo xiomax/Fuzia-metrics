@@ -20,6 +20,12 @@
 //   no en el código público del repo)
 //
 // 3. Copiar Project URL + anon public key a las env vars de Vercel
+//
+// 4. Para el video player + scrubber de audio (v3.3), crear además
+//    un bucket de Storage llamado "videos":
+//    Storage -> New bucket -> nombre "videos" -> Public bucket: SÍ
+//    (público porque solo Matt y Juli tienen la URL del proyecto,
+//    y no hay datos sensibles en los videos)
 
 import { createClient } from "@supabase/supabase-js";
 
@@ -68,5 +74,19 @@ export const storage = {
     const { data, error } = await query;
     if (error) throw error;
     return { keys: (data || []).map((r) => r.key) };
+  },
+
+  // Sube el video original al bucket "videos" y devuelve la URL pública,
+  // para que el player y el scrubber de audio funcionen en la vista de resultados.
+  async uploadVideo(path, file) {
+    checkClient();
+    const { error } = await client.storage.from("videos").upload(path, file, {
+      cacheControl: "3600",
+      upsert: false,
+      contentType: file.type || "video/mp4",
+    });
+    if (error) throw error;
+    const { data } = client.storage.from("videos").getPublicUrl(path);
+    return data.publicUrl;
   },
 };

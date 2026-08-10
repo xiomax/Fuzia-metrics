@@ -18,16 +18,30 @@ const USERS = ["Matt", "Juli"];
 
 const CATEGORIES = ["Showreel", "Hook / Opening", "Video Presentation", "Social AI", "Marca / Cliente", "Moda / Beauty", "Sandbox", "Interno", "Otro"];
 
-const METRIC_KEYS = [
-  { key: "cutThrough", label: "Cut-Through", desc: "Frena el scroll en los primeros 3s" },
-  { key: "brandLinkage", label: "Brand Linkage", desc: "Qué claro queda de quién es la pieza" },
-  { key: "messageClarity", label: "Claridad", desc: "Se entiende sin esfuerzo qué comunica" },
+const ACE_METRICS = [
+  { key: "attention", label: "Attention", desc: "Frena el scroll en los primeros 3s" },
+  { key: "branding", label: "Branding", desc: "Qué claro queda de quién es la pieza" },
+  { key: "processingEase", label: "Processing Ease", desc: "Se entiende sin esfuerzo qué comunica" },
   { key: "emotionalEngagement", label: "Engagement", desc: "Genera reacción / conexión real" },
-  { key: "distinctiveness", label: "Distinción", desc: "Se diferencia de lo que se vio mil veces" },
+  { key: "persuasion", label: "Persuasion", desc: "Empuja hacia la acción (comprar, probar, seguir)" },
+  { key: "strategicFit", label: "Strategic Fit", desc: "Está alineada con el objetivo de la pieza" },
+];
+
+const ADDITIONAL_METRICS = [
   { key: "craftQuality", label: "Craft", desc: "Nivel técnico: edición, sonido, VFX, ritmo" },
   { key: "musicSync", label: "Music Sync", desc: "Los cortes acompañan la música" },
   { key: "pacing", label: "Pacing", desc: "Ritmo de edición sostiene atención" },
 ];
+
+const METRIC_KEYS = [...ACE_METRICS, ...ADDITIONAL_METRICS];
+
+function qualitativeLabel(v) {
+  if (v == null) return { text: "Sin datos", color: TEXT_DIM };
+  if (v >= 80) return { text: "Muy bueno", color: OK };
+  if (v >= 60) return { text: "Bueno", color: OK };
+  if (v >= 40) return { text: "Regular", color: WARN };
+  return { text: "No bueno", color: ACCENT };
+}
 
 function scoreColor(v) {
   if (v == null) return TEXT_DIM;
@@ -565,26 +579,36 @@ DATOS TÉCNICOS EXTRAÍDOS DEL VIDEO:
 - Distribución de cortes: ${cuts?.cutTimes ? formatCutDistribution(cuts.cutTimes, duration) : "n/a"}
 ` : "";
 
-      const systemPrompt = `Sos un panel de evaluación profesional de piezas audiovisuales (estilo Kantar Link/System1), especializado en video social, showreels, motion design y contenido con IA. Evaluás piezas de FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli).
+      const isSandbox = category === "Sandbox";
+
+      const systemPrompt = `Sos un panel de evaluación profesional de piezas audiovisuales para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
+
+${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craftQuality y originalidad por sobre métricas de conversión.` : ""}
 
 Analizá las imágenes (${mode === "video" ? "frames clave extraídos del video" : "frames provistos"}) y los datos técnicos, y devolvé SOLO un objeto JSON válido, sin texto antes ni después:
 
 {
   "scores": {
-    "cutThrough": <0-100>, "brandLinkage": <0-100>, "messageClarity": <0-100>,
-    "emotionalEngagement": <0-100>, "distinctiveness": <0-100>, "craftQuality": <0-100>,
-    "musicSync": <0-100>, "pacing": <0-100>
+    "attention": <0-100>, "branding": <0-100>, "processingEase": <0-100>,
+    "emotionalEngagement": <0-100>, "persuasion": <0-100 o null si es SNDBX>, "strategicFit": <0-100>,
+    "craftQuality": <0-100>, "musicSync": <0-100>, "pacing": <0-100>
   },
   "overallIndex": <0-100>,
   "summary": "<2-3 frases en español rioplatense, directo, sin adular>",
-  "strengths": ["<max 3 concretas>"],
-  "risks": ["<max 3 concretas>"],
-  "recommendation": "<1 frase accionable>",
+  "metricTips": {
+    "<metricKey de cualquier score por debajo de 60>": "<acción concreta y específica para mejorar esa métrica en esta pieza, 1 frase>"
+  },
+  "advice": [
+    {"priority": "prioritario", "area": "edición|creatividad|habilidad|tecnica_visual", "text": "<problema concreto + qué hacer, tono directo tipo 'esto está mal, arreglalo así' — sin vueltas, lenguaje simple y coloquial argentino>"},
+    {"priority": "puede_zafar", "area": "edición|creatividad|habilidad|tecnica_visual", "text": "<lo mismo pero para cosas que no rompen la pieza>"}
+  ],
   "retentionCurve": [{"t": 0, "retention": 100}, {"t": <s>, "retention": <0-100>}, ...],
   "retentionDrops": [{"t": <s>, "reason": "<causa concreta>"}],
   "musicNotes": "<1-2 frases sobre música y sync, o omitir si no hay datos>",
   "pieceType": "<'showreel'|'ad'|'social'|'presentation'|'internal'|'sandbox'>"
 }
+
+"advice" debe tener entre 4 y 7 items combinando prioritario y puede_zafar, cubriendo distintas áreas (no solo edición) — señalá errores concretos de técnica visual (composición, color, iluminación, VFX) cuando los veas en los frames, no solo cortes y audio. El tono es "apto para cualquiera" — directo, sin jerga de agencia, como si se lo dijeras a un compañero de estudio, pero sin insultar ni ser cruel.
 
 Curva de retención: puntos cada 2-4s, realista tipo analytics de la plataforma detectada (te paso el benchmark en los datos técnicos). Ajustá la curva al benchmark de la plataforma — un video de 15s para Instagram Feed no se evalúa igual que un Reel de 30s ni un video de YouTube de 3min. Un hook débil en Reel/TikTok drop 100→45; en Feed drop 100→65; en YouTube drop 100→75.
 
@@ -605,12 +629,26 @@ Sé exigente. No infles scores.`;
       catch { const m = raw.match(/\{[\s\S]*\}/); parsed = m ? JSON.parse(m[0]) : null; }
       if (!parsed) throw new Error("No se pudo parsear la respuesta de Claude");
 
+      // Subir el video original a Supabase Storage para poder reproducirlo
+      // en la vista de resultados (player + scrubber de audio). Si falla,
+      // seguimos igual — la pieza queda sin video jugable pero con el análisis completo.
+      let videoUrl = null;
+      if (mode === "video" && videoFile) {
+        setProgress({ step: "Guardando el video para reproducción…", pct: 0.95 });
+        try {
+          videoUrl = await storage.uploadVideo(`video_${Date.now()}_${videoFile.name}`, videoFile);
+        } catch (e) {
+          runWarnings.push("No se pudo guardar el video para reproducirlo después (el análisis sí quedó completo).");
+        }
+      }
+
       const entry = {
         id: `entry_${Date.now()}`,
         title, category, notes, mode, thumb, duration,
         createdAt: Date.now(),
         author: currentUser,
         format: videoMeta?.format || null,
+        videoUrl,
         technical: mode === "video" ? {
           bpm: audio?.bpm, syncRatio, cutCount: cuts?.cutTimes?.length,
           dynamicRange: audio?.dynamicRange, tailSilent: audio?.tailSilent,
@@ -933,11 +971,70 @@ Sé exigente. No infles scores.`;
   );
 }
 
+function AudioScrubber({ envelope, videoUrl, dynamicRange, tailSilent }) {
+  const audioRef = useRef(null);
+  const [playingAt, setPlayingAt] = useState(null);
+
+  const playSegment = (t) => {
+    if (!audioRef.current) return;
+    audioRef.current.currentTime = Math.max(t - 0.2, 0);
+    audioRef.current.play().catch(() => {});
+    setPlayingAt(t);
+    clearTimeout(playSegment._timer);
+    playSegment._timer = setTimeout(() => {
+      audioRef.current?.pause();
+      setPlayingAt(null);
+    }, 2200);
+  };
+
+  const handleClick = (e) => {
+    if (!videoUrl || !e?.activeLabel) return;
+    playSegment(Number(e.activeLabel));
+  };
+
+  return (
+    <div className="fz-card" style={{ padding: "16px 12px", marginTop: 24 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 4, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 6px" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><Music size={14} /> ENVOLVENTE DE AUDIO</span>
+        {videoUrl && <span style={{ color: ACCENT, fontWeight: 700, fontSize: 10 }}>{playingAt != null ? `▶ reproduciendo ${playingAt}s` : "click para escuchar ese tramo"}</span>}
+      </div>
+      <ResponsiveContainer width="100%" height={110}>
+        <AreaChart data={envelope} onClick={videoUrl ? handleClick : undefined} style={{ cursor: videoUrl ? "pointer" : "default" }}>
+          <XAxis dataKey="t" tick={{ fontSize: 9, fill: TEXT_DIM }} axisLine={false} tickLine={false} />
+          <YAxis domain={[0, 100]} hide />
+          <Area type="monotone" dataKey="level" stroke={TEXT} strokeWidth={1.2} fill={TEXT} fillOpacity={0.12} />
+        </AreaChart>
+      </ResponsiveContainer>
+      <div style={{ fontSize: 11, opacity: 0.55, padding: "0 6px", marginTop: 4 }}>
+        {dynamicRange != null && `Rango dinámico: ${dynamicRange}dB`}
+        {tailSilent && " · termina en silencio"}
+      </div>
+      {videoUrl ? (
+        <audio ref={audioRef} src={videoUrl} preload="none" />
+      ) : (
+        <div style={{ fontSize: 11, opacity: 0.4, padding: "6px 6px 0" }}>Esta pieza no tiene video guardado para reproducir por tramo — subida antes de esta función, o falló el guardado.</div>
+      )}
+    </div>
+  );
+}
+
+const ADVICE_AREA_LABEL = {
+  edición: "Edición", "edición.": "Edición",
+  creatividad: "Creatividad",
+  habilidad: "Habilidad",
+  tecnica_visual: "Técnica visual",
+};
+
 function DetailView({ active, deleteEntry, onBack }) {
   const t = active.technical;
   const avgRetention = active.retentionCurve?.length
     ? Math.round(active.retentionCurve.reduce((a, b) => a + b.retention, 0) / active.retentionCurve.length)
     : null;
+  const qualLabel = qualitativeLabel(active.overallIndex);
+  const isSandbox = active.category === "Sandbox";
+
+  const prioritario = (active.advice || []).filter(a => a.priority === "prioritario");
+  const puedeZafar = (active.advice || []).filter(a => a.priority === "puede_zafar");
 
   return (
     <div>
@@ -965,6 +1062,13 @@ function DetailView({ active, deleteEntry, onBack }) {
         </button>
       </div>
 
+      {/* VIDEO PLAYER */}
+      {active.videoUrl && (
+        <div style={{ marginTop: 16, background: "#000" }}>
+          <video src={active.videoUrl} controls playsInline style={{ width: "100%", maxHeight: 460, display: "block" }} />
+        </div>
+      )}
+
       {active.analysisWarnings?.length > 0 && (
         <div style={{ marginTop: 16, padding: 12, border: `1px solid ${WARN}40`, background: `${WARN}10` }}>
           <div style={{ fontSize: 11, color: WARN, fontWeight: 700, letterSpacing: "0.1em", marginBottom: 6 }}>ANÁLISIS PARCIAL</div>
@@ -974,68 +1078,57 @@ function DetailView({ active, deleteEntry, onBack }) {
         </div>
       )}
 
-      {/* HERO — TELEMETRY GRID */}
+      {/* SCORE DESTACADO */}
+      <div style={{
+        marginTop: 20, padding: "26px 24px", background: SURFACE, border: `1px solid ${BORDER}`,
+        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16,
+      }}>
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", opacity: 0.55, marginBottom: 6 }}>ÍNDICE GENERAL</div>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 16 }}>
+            <div style={{ fontSize: 72, fontWeight: 800, lineHeight: 1, color: scoreColor(active.overallIndex), letterSpacing: "-0.03em" }}>
+              {active.overallIndex}
+            </div>
+            <div style={{ padding: "6px 14px", background: `${qualLabel.color}20`, border: `1px solid ${qualLabel.color}`, color: qualLabel.color, fontWeight: 700, fontSize: 14, letterSpacing: "0.02em" }}>
+              {qualLabel.text}
+            </div>
+          </div>
+        </div>
+        <div style={{ maxWidth: 340, fontSize: 12, opacity: 0.6, lineHeight: 1.5 }}>
+          {isSandbox
+            ? "Para piezas SNDBX, este índice mide ambición técnica, coherencia de voz y nivel de publicación — no potencial comercial."
+            : "Combina las 6 métricas ACE (Attention, Branding, Processing Ease, Engagement, Persuasion, Strategic Fit) ponderadas según el tipo de pieza, más craft, sync y pacing como factores adicionales."}
+        </div>
+      </div>
+
+      {/* TELEMETRY GRID */}
       <div style={{
         display: "grid",
         gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-        gap: 12, marginTop: 26,
+        gap: 12, marginTop: 16,
       }}>
-        <TelemetryCard
-          label="Índice general"
-          value={active.overallIndex}
-          barValue={active.overallIndex}
-          icon={Activity}
-        />
         {avgRetention != null && (
-          <TelemetryCard
-            label="Retención promedio"
-            value={avgRetention}
-            unit="%"
-            barValue={avgRetention}
-            icon={TrendingUp}
-          />
+          <TelemetryCard label="Retención promedio" value={avgRetention} unit="%" barValue={avgRetention} icon={TrendingUp} />
         )}
         {t?.syncRatio != null && (
-          <TelemetryCard
-            label="Sync corte-beat"
-            value={t.syncRatio}
-            unit="%"
-            barValue={t.syncRatio}
-            icon={Zap}
-          />
+          <TelemetryCard label="Sync corte-beat" value={t.syncRatio} unit="%" barValue={t.syncRatio} icon={Zap} />
         )}
         {t?.bpm != null && (
-          <TelemetryCard
-            label="BPM"
-            value={t.bpm}
-            icon={Music}
-            valueColor={TEXT}
-            hint={t.bpm < 90 ? "downtempo" : t.bpm < 120 ? "mid" : t.bpm < 140 ? "uptempo" : "high energy"}
-          />
+          <TelemetryCard label="BPM" value={t.bpm} icon={Music} valueColor={TEXT}
+            hint={t.bpm < 90 ? "downtempo" : t.bpm < 120 ? "mid" : t.bpm < 140 ? "uptempo" : "high energy"} />
         )}
         {t?.cutCount != null && (
-          <TelemetryCard
-            label="Cortes totales"
-            value={t.cutCount}
-            icon={Film}
-            valueColor={TEXT}
-            hint={active.duration ? `1 cada ${(active.duration / Math.max(t.cutCount, 1)).toFixed(1)}s` : null}
-          />
+          <TelemetryCard label="Cortes totales" value={t.cutCount} icon={Film} valueColor={TEXT}
+            hint={active.duration ? `1 cada ${(active.duration / Math.max(t.cutCount, 1)).toFixed(1)}s` : null} />
         )}
         {t?.dynamicRange != null && (
-          <TelemetryCard
-            label="Rango dinámico"
-            value={t.dynamicRange}
-            unit="dB"
-            icon={Music}
+          <TelemetryCard label="Rango dinámico" value={t.dynamicRange} unit="dB" icon={Music}
             valueColor={t.dynamicRange > 15 ? OK : t.dynamicRange > 8 ? WARN : ACCENT}
-            hint={t.dynamicRange > 15 ? "bien dinámico" : t.dynamicRange > 8 ? "moderado" : "muy comprimido"}
-          />
+            hint={t.dynamicRange > 15 ? "bien dinámico" : t.dynamicRange > 8 ? "moderado" : "muy comprimido"} />
         )}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginTop: 28 }} className="fz-two-col">
-        {/* Retention */}
         {active.retentionCurve?.length > 0 && (
           <div className="fz-card" style={{ padding: "18px 14px" }}>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 12, display: "flex", alignItems: "center", gap: 6, padding: "0 6px" }}>
@@ -1059,11 +1152,10 @@ function DetailView({ active, deleteEntry, onBack }) {
           </div>
         )}
 
-        {/* Radar */}
         <div className="fz-card" style={{ padding: 16 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 6 }}>DIAGNÓSTICO POR MÉTRICA</div>
           <ResponsiveContainer width="100%" height={220}>
-            <RadarChart data={METRIC_KEYS.map(m => ({ metric: m.label, value: active.scores?.[m.key] || 0 }))}>
+            <RadarChart data={METRIC_KEYS.map(m => ({ metric: m.label, value: active.scores?.[m.key] ?? 0 }))}>
               <PolarGrid stroke={BORDER} />
               <PolarAngleAxis dataKey="metric" tick={{ fontSize: 10, fill: TEXT }} />
               <Radar dataKey="value" stroke={ACCENT} fill={ACCENT} fillOpacity={0.35} />
@@ -1084,13 +1176,15 @@ function DetailView({ active, deleteEntry, onBack }) {
         </div>
       )}
 
-      {/* Metric bars — SEGMENTED */}
+      {/* MÉTRICAS ACE + ADICIONALES CON TIPS */}
       <div style={{ marginTop: 28 }}>
-        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>DESGLOSE POR MÉTRICA</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px 28px" }} className="fz-two-col">
-          {METRIC_KEYS.map((m) => {
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 4 }}>MÉTRICAS ACE</div>
+        <div style={{ fontSize: 11, opacity: 0.4, marginBottom: 14 }}>Attention, Branding, Processing Ease, Engagement, Persuasion, Strategic Fit — el mismo framework que usa Meta para medir creativos.</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px 28px", marginBottom: 26 }} className="fz-two-col">
+          {ACE_METRICS.map((m) => {
             const v = active.scores?.[m.key];
             if (v == null) return null;
+            const tip = active.metricTips?.[m.key];
             return (
               <div key={m.key}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
@@ -1099,67 +1193,94 @@ function DetailView({ active, deleteEntry, onBack }) {
                 </div>
                 <SegmentBar value={v} segments={20} height={8} />
                 <div style={{ fontSize: 10, opacity: 0.45, marginTop: 6, letterSpacing: "0.02em" }}>{m.desc}</div>
+                {tip && (
+                  <div style={{ marginTop: 8, padding: "8px 10px", background: `${WARN}12`, borderLeft: `2px solid ${WARN}`, fontSize: 11.5, lineHeight: 1.5 }}>
+                    💡 {tip}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>MÉTRICAS ADICIONALES</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px 28px" }} className="fz-two-col">
+          {ADDITIONAL_METRICS.map((m) => {
+            const v = active.scores?.[m.key];
+            if (v == null) return null;
+            const tip = active.metricTips?.[m.key];
+            return (
+              <div key={m.key}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", opacity: 0.85 }}>{m.label}</span>
+                  <span style={{ color: scoreColor(v), fontSize: 20, fontWeight: 800, letterSpacing: "-0.01em" }}>{v}</span>
+                </div>
+                <SegmentBar value={v} segments={20} height={8} />
+                <div style={{ fontSize: 10, opacity: 0.45, marginTop: 6, letterSpacing: "0.02em" }}>{m.desc}</div>
+                {tip && (
+                  <div style={{ marginTop: 8, padding: "8px 10px", background: `${WARN}12`, borderLeft: `2px solid ${WARN}`, fontSize: 11.5, lineHeight: 1.5 }}>
+                    💡 {tip}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* Audio envelope */}
+      {/* AUDIO SCRUBBER */}
       {t?.audioEnvelope?.length > 0 && (
-        <div className="fz-card" style={{ padding: "16px 12px", marginTop: 24 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 8, display: "flex", alignItems: "center", gap: 6, padding: "0 6px" }}>
-            <Music size={14} /> ENVOLVENTE DE AUDIO
-          </div>
-          <ResponsiveContainer width="100%" height={110}>
-            <AreaChart data={t.audioEnvelope}>
-              <XAxis dataKey="t" tick={{ fontSize: 9, fill: TEXT_DIM }} axisLine={false} tickLine={false} />
-              <YAxis domain={[0, 100]} hide />
-              <Area type="monotone" dataKey="level" stroke={TEXT} strokeWidth={1.2} fill={TEXT} fillOpacity={0.12} />
-            </AreaChart>
-          </ResponsiveContainer>
-          <div style={{ fontSize: 11, opacity: 0.55, padding: "0 6px", marginTop: 4 }}>
-            {t.dynamicRange != null && `Rango dinámico: ${t.dynamicRange}dB`}
-            {t.tailSilent && " · termina en silencio"}
+        <AudioScrubber envelope={t.audioEnvelope} videoUrl={active.videoUrl} dynamicRange={t.dynamicRange} tailSilent={t.tailSilent} />
+      )}
+
+      {/* CONSEJOS — PRIORITARIO vs PUEDE ZAFAR */}
+      {active.advice?.length > 0 && (
+        <div style={{ marginTop: 28 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 14 }}>CONSEJOS</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }} className="fz-two-col">
+            {prioritario.length > 0 && (
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", color: ACCENT, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+                  <AlertCircle size={13} /> PRIORITARIO
+                </div>
+                {prioritario.map((a, i) => (
+                  <div key={i} className="fz-card" style={{ padding: 12, marginBottom: 8, borderLeft: `3px solid ${ACCENT}` }}>
+                    <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase", marginBottom: 4 }}>
+                      {ADVICE_AREA_LABEL[a.area] || a.area}
+                    </div>
+                    <div style={{ fontSize: 13, lineHeight: 1.5 }}>{a.text}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {puedeZafar.length > 0 && (
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", color: WARN, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+                  <CheckCircle2 size={13} /> PUEDE ZAFAR
+                </div>
+                {puedeZafar.map((a, i) => (
+                  <div key={i} className="fz-card" style={{ padding: 12, marginBottom: 8, borderLeft: `3px solid ${WARN}` }}>
+                    <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase", marginBottom: 4 }}>
+                      {ADVICE_AREA_LABEL[a.area] || a.area}
+                    </div>
+                    <div style={{ fontSize: 13, lineHeight: 1.5 }}>{a.text}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Narrative */}
+      {/* RESUMEN + MÚSICA */}
       <div style={{ marginTop: 28, padding: 22, background: SURFACE_2, border: `1px solid ${BORDER}` }}>
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 8 }}>RESUMEN</div>
-        <div style={{ fontSize: 15, lineHeight: 1.55, marginBottom: 20 }}>{active.summary}</div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }} className="fz-two-col">
-          {active.strengths?.length > 0 && (
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", color: OK, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={12} /> FORTALEZAS</div>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
-                {active.strengths.map((s, i) => <li key={i}>{s}</li>)}
-              </ul>
-            </div>
-          )}
-          {active.risks?.length > 0 && (
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", color: ACCENT, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}><AlertCircle size={12} /> RIESGOS</div>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
-                {active.risks.map((s, i) => <li key={i}>{s}</li>)}
-              </ul>
-            </div>
-          )}
-        </div>
+        <div style={{ fontSize: 15, lineHeight: 1.55 }}>{active.summary}</div>
 
         {active.musicNotes && (
           <div style={{ marginTop: 20 }}>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 6 }}>MÚSICA</div>
             <div style={{ fontSize: 13, lineHeight: 1.5 }}>{active.musicNotes}</div>
-          </div>
-        )}
-
-        {active.recommendation && (
-          <div style={{ marginTop: 20, padding: 14, background: BG, border: `1px solid ${ACCENT}` }}>
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", color: ACCENT, marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}><Zap size={12} /> RECOMENDACIÓN</div>
-            <div style={{ fontSize: 14, lineHeight: 1.5, fontWeight: 600 }}>{active.recommendation}</div>
           </div>
         )}
       </div>
