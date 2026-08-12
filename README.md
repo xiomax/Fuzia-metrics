@@ -14,7 +14,7 @@ alter table entries enable row level security;
 create policy "public read/write" on entries
   for all using (true) with check (true);
 ```
-2. Storage → New bucket → `videos` → Public: SÍ (para player + scrubber)
+2. Storage → New bucket → `videos` → Public: SÍ (para player + scrubber + marcadores)
 3. Copiar Project URL + publishable key
 
 ### 2. Anthropic API key
@@ -28,24 +28,48 @@ Env vars:
 
 Deploy.
 
-## Novedades v3.6 (Tanda 2 · Nivel 2 + Diseño)
+## Novedades v3.6 (Tanda 2 · Nivel 2 + Diseño + SNDBX especializado)
 
 ### Diseño
-- Tipografía nueva: Barlow Condensed (display), Inter (body), JetBrains Mono (numérico) desde Google Fonts
-- Sistema de color por categoría — cada categoría tiene un acento propio y stripe a la izquierda de las cards
-- SNDBX ahora usa su color oficial verde slime #35FE21
-- Motion: números animados con count-up, segment bars con fill en cascada, transiciones de vista
-- Focus visible accesible, reduced-motion respetado
-- Hoja de estilos de impresión para exportar PDF
+- Tipografía: Barlow Condensed (display), Inter (body), JetBrains Mono (numérico)
+- Color por categoría con stripe en las cards (SNDBX en verde slime #35FE21, Portfolio turquesa, etc.)
+- Motion: números animados, segment bars en cascada, transiciones de vista
+- Focus visible, reduced-motion respetado, print CSS para exportar PDF
 
-### Features
-- **Pre-flight check**: toggle en el form. Analiza rápido (4 frames, skipea audio/cortes) y da veredicto GO / REVISAR / NO PUBLICAR con arreglo rápido si aplica.
-- **Re-análisis / versionado**: botón "Nueva versión" en detail; guarda `versionOf` que vincula ambas piezas; botón "Comparar con anterior" abre vista dedicada con radares superpuestos, delta por métrica y resumen narrativo.
-- **Exportar PDF**: botón que usa `window.print()` con hoja de estilo propia — header con logo FUZIA, oculta nav/video/audio, imprime en A4.
-- **Cliente como tag group**: nuevo grupo "Cliente" en los tags. Sección "Por cliente" en el Studio Dashboard con historial agregado, promedio y última pieza por cliente.
+### Modos de análisis (3 vías)
+- **Completo**: pipeline entero (todos los frames + audio + cortes)
+- **Draft**: análisis completo (scores ACE + consejos) pero liviano — menos frames, sin audio/cortes. Para iterar rápido sin gastar como si fuera la versión final.
+- **Pre-flight**: solo veredicto GO / REVISAR / NO PUBLICAR en segundos
 
-### Estados y voz
-- Empty states con voz de marca (biblioteca vacía, sin resultados de filtro, etc.)
+Al graduar un Draft a Completo, la app pregunta si reemplazar el draft o guardarlo como versión anterior para comparar.
+
+### Re-análisis / versionado
+- Botón "Nueva versión" que vincula piezas via `versionOf`
+- Vista "Comparar con anterior": radares superpuestos, delta por métrica, resumen narrativo
+
+### Player + timestamps
+- Cualquier consejo con problema puntual en el tiempo trae un chip "▶ Xs" clickeable — salta el video ahí
+- Barra de marcadores tipo capítulos de YouTube debajo del player
+- Scrubber de audio con reproducción por tramo (ya existía, se mantiene)
+
+### SNDBX especializado
+- Métricas de venta/edición que no aplican (Music Sync, Pacing, Persuasion) se ocultan automáticamente cuando la pieza es gráfica o esencialmente estática dentro de Sandbox
+- Nueva métrica "Realismo ↔ Estilización" (0=hiperrealista, 100=caricatura) — descriptiva, no es un score de calidad
+- El campo Contexto pesa más en el prompt — Claude lee la intención real antes de aplicar reglas genéricas
+
+### Piezas con tag "IA Generativa"
+- Bloque "Cómo mejorar el prompt" — modelo sugerido, prompt mejorado copiable, notas
+- Sugerencia automática de usar modo Draft para iterar más barato
+
+### Fix
+- Las piezas gráficas pesadas (2K+, exports de Magnific/Higgsfield) ahora se comprimen en el navegador antes de mandarse a análisis — evita el error "Request Entity Too Large"
+
+### Otros (v3.5, ya incluido)
+- Búsqueda, filtros, ordenamiento en biblioteca
+- Edición de metadata sin re-analizar
+- Borrado en batch
+- Cliente como tag group + historial agregado en Dashboard del Estudio
+- "Más allá del video" — patrones a nivel estudio
 
 ## Local dev
 ```bash

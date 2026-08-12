@@ -445,6 +445,38 @@ function fileToBase64(file) {
   });
 }
 
+// Comprime/redimensiona una imagen en el navegador antes de mandarla a análisis.
+// Necesario porque archivos pesados (ej. exports de Magnific/Higgsfield en 2K+)
+// superan el límite de tamaño de body de la función serverless de Vercel una vez
+// convertidos a base64. No toca el archivo original — solo genera una copia liviana
+// para la llamada a Claude.
+function resizeImageForAnalysis(file, maxDim = 1568, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) { height = Math.round(height * (maxDim / width)); width = maxDim; }
+        else { width = Math.round(width * (maxDim / height)); height = maxDim; }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      canvas.getContext("2d").drawImage(img, 0, 0, width, height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob((blob) => {
+        if (!blob) { reject(new Error("No se pudo comprimir la imagen")); return; }
+        const r = new FileReader();
+        r.onload = () => resolve(r.result.split(",")[1]);
+        r.onerror = reject;
+        r.readAsDataURL(blob);
+      }, "image/jpeg", quality);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("No se pudo leer la imagen")); };
+    img.src = url;
+  });
+}
+
 function formatCutDistribution(cutTimes, duration) {
   if (!cutTimes?.length || !duration) return "n/a";
   const buckets = 4;
@@ -578,9 +610,10 @@ export default function FuziaMetrics() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [editingId, setEditingId] = useState(null);
-  const [preflightMode, setPreflightMode] = useState(false);
+  const [analysisMode, setAnalysisMode] = useState("completo"); // "completo" | "draft" | "preflight"
   const [versioningOf, setVersioningOf] = useState(null); // id de la pieza anterior si estamos analizando una nueva versión
   const [compareId, setCompareId] = useState(null);        // id de la pieza vieja para comparar con la activa
+  const [upgradeChoice, setUpgradeChoice] = useState(null); // {newId, oldId} — cuando graduamos un draft a completo/preflight
 
   // Load current user & entries
   useEffect(() => {
@@ -727,20 +760,36 @@ export default function FuziaMetrics() {
       let thumb = null;
       let duration = null;
 
+      const isDraft = analysisMode === "draft";
+      const isPreflightRun = analysisMode === "preflight";
+      const isLightweight = isDraft || isPreflightRun; // ambos skipean audio/cortes y usan menos frames
+
       if (pieceType === "graphic") {
-        // Ruta gráfica: una sola imagen, sin frames/audio/cortes
-        setProgress({ step: "Preparando la imagen…", pct: 0.3 });
-        const base64 = await fileToBase64(graphicFile);
-        framesForClaude = [{ time: 0, base64, mediaType: graphicMeta?.mediaType || "image/jpeg" }];
-        thumb = `data:${graphicMeta?.mediaType || "image/jpeg"};base64,${base64}`;
+        // Ruta gráfica: una sola imagen, sin frames/audio/cortes.
+        // Comprimimos antes de mandar a Claude — archivos pesados (2K+, exports de
+        // Magnific/Higgsfield) superan el límite de payload de la función serverless.
+        setProgress({ step: "Comprimiendo la imagen para análisis…", pct: 0.2 });
+        let base64;
+        try {
+          base64 = await resizeImageForAnalysis(graphicFile, 1568, 0.85);
+        } catch (e) {
+          // Si falla la compresión (raro), probamos con el archivo original como último recurso
+          base64 = await fileToBase64(graphicFile);
+          runWarnings.push("No se pudo comprimir la imagen antes de analizar — si es muy pesada, el análisis puede fallar.");
+        }
+        framesForClaude = [{ time: 0, base64, mediaType: "image/jpeg" }];
+        // El thumb que se guarda en la biblioteca usa la misma versión comprimida
+        // (más liviano para guardar en la base de datos y carga más rápido en las cards)
+        thumb = `data:image/jpeg;base64,${base64}`;
         setProgress({ step: "Enviando a Claude para evaluación…", pct: 0.9 });
       } else {
         // Ruta video: pipeline completo (frames + audio + cortes)
-        // En pre-flight solo extraemos 4 frames y skipeamos audio/cortes para ganar tiempo
-        setProgress({ step: preflightMode ? "Extrayendo 4 frames clave…" : "Extrayendo frames del video…", pct: 0 });
-        const numFrames = preflightMode ? 4 : Math.min(10, Math.max(6, Math.floor((videoMeta?.duration || 30) / 8)));
+        // Draft y Pre-flight extraen menos frames y skipean audio/cortes para ganar velocidad
+        const extractLabel = isLightweight ? `Extrayendo frames clave (${isDraft ? "draft" : "pre-flight"})…` : "Extrayendo frames del video…";
+        setProgress({ step: extractLabel, pct: 0 });
+        const numFrames = isPreflightRun ? 4 : isDraft ? 6 : Math.min(10, Math.max(6, Math.floor((videoMeta?.duration || 30) / 8)));
         const extracted = await extractFramesFromVideo(videoFile, numFrames, (p) =>
-          setProgress({ step: preflightMode ? "Extrayendo 4 frames clave…" : "Extrayendo frames del video…", pct: p * (preflightMode ? 0.6 : 0.30) })
+          setProgress({ step: extractLabel, pct: p * (isLightweight ? 0.6 : 0.30) })
         );
 
         if (!extracted.ok) {
@@ -750,7 +799,7 @@ export default function FuziaMetrics() {
         framesForClaude = extracted.frames.map(f => ({ ...f, mediaType: "image/jpeg" }));
         thumb = `data:image/jpeg;base64,${extracted.frames[0]?.base64}`;
 
-        if (!preflightMode) {
+        if (!isLightweight) {
           setProgress({ step: "Analizando música y audio…", pct: 0.35 });
           audio = await analyzeAudioFromFile(videoFile);
           if (!audio.ok) {
@@ -772,7 +821,7 @@ export default function FuziaMetrics() {
           }
         }
 
-        setProgress({ step: preflightMode ? "Consultando el veredicto…" : "Enviando a Claude para evaluación…", pct: 0.9 });
+        setProgress({ step: isPreflightRun ? "Consultando el veredicto…" : "Enviando a Claude para evaluación…", pct: 0.9 });
       }
 
       const fmt = pieceType === "graphic" ? graphicMeta?.format : videoMeta?.format;
@@ -800,12 +849,16 @@ FORMATO DE LA PIEZA GRÁFICA:
 
       const isSandbox = category === "Sandbox";
       const isGraphic = pieceType === "graphic";
+      const hasAiTag = tags.some(t => t.value === "IA Generativa");
+      // Heurística simple: si es SNDBX y (es gráfica, o es video con muy pocos cortes / muy corto),
+      // tratamos la pieza como "esencialmente estática" — ahí no aplican música/pacing/persuasion.
+      const isEssentiallyStatic = isSandbox && (isGraphic || (duration != null && duration < 12 && (cuts?.cutTimes?.length ?? 0) <= 1));
 
       const tagsInPrompt = tags.length > 0
         ? "TAGS: " + tags.map(t => `${t.value} (${TAG_GROUP_DEFS.find(g => g.key === t.group)?.label || t.group})`).join(", ")
         : "TAGS: (sin tags)";
 
-      const systemPrompt = preflightMode ? `Sos un editor senior haciendo un check rápido de pre-publicación de una pieza ${isGraphic ? "gráfica" : "audiovisual"} de FUZIA. Tenés 10 segundos: tu única tarea es dar un veredicto claro para ayudar a decidir si publicar YA, revisar antes, o no publicar así.
+      const systemPrompt = isPreflightRun ? `Sos un editor senior haciendo un check rápido de pre-publicación de una pieza ${isGraphic ? "gráfica" : "audiovisual"} de FUZIA. Tenés 10 segundos: tu única tarea es dar un veredicto claro para ayudar a decidir si publicar YA, revisar antes, o no publicar así.
 
 Analizá ${isGraphic ? "la imagen provista" : "los frames del video"} y devolvé SOLO este JSON, sin texto extra:
 
@@ -824,8 +877,15 @@ Reglas para el veredicto:
 - NO_PUBLICAR: problema estructural — hook muerto, mensaje confuso, craft por debajo del estándar del estudio.
 
 Sé exigente. FUZIA compite con Foreal y estudios de primer nivel, no con freelancers cualquiera. La vara es alta.` : `Sos un panel de evaluación profesional de piezas ${isGraphic ? "gráficas (imágenes estáticas: posters, key visuals, posts, thumbnails, gráfica de campaña)" : "audiovisuales"} para FUZIA (estudio creativo de Buenos Aires, dirigido por Matt y Juli), usando una versión adaptada del framework ACE de Meta (Attention, Branding, Processing Ease, Emotional Engagement, Persuasion, Strategic Fit) — el mismo tipo de framework que se usa en la industria para medir creativos publicitarios.
+${isDraft ? "\nEsta es una pasada DRAFT — Matt/Juli están iterando todavía, no es la pieza final. Evaluá igual con el mismo rigor, pero enmarcá el resumen y los consejos sabiendo que esto puede seguir cambiando." : ""}
 
-${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craft/composición y originalidad por sobre métricas de conversión.` : ""}
+IMPORTANTE SOBRE EL CONTEXTO: el campo CONTEXTO que te paso más abajo lo escribió el estudio a propósito para darte la intención real de la pieza. Leelo ANTES de evaluar y ajustá tu criterio a esa intención — no apliques reglas genéricas de "pieza comercial final" si el contexto dice que es un test, un draft, un ejercicio de estilo, o una pieza pensada para otra cosa. El contexto pesa más que tus supuestos por defecto.
+
+${isSandbox ? `IMPORTANTE — esta pieza es de SNDBX, el universo experimental de FUZIA (sin cliente, sin brief, sin funnel comercial). NO la evalúes con lógica de conversión/venta. Para SNDBX, reinterpretá las métricas así: "attention" = qué tan atrapante es visualmente sin depender de venta, "branding" = coherencia con la voz visual de FUZIA, "processingEase" = si la idea se entiende como exploración (no como mensaje comercial), "emotionalEngagement" = impacto/sorpresa, "persuasion" = poné null (no aplica), "strategicFit" = qué tan bien cumple el rol de mostrar rango técnico y ambición creativa del estudio. Priorizá craft/composición y originalidad por sobre métricas de conversión.
+
+${isEssentiallyStatic ? `Esta pieza SNDBX es esencialmente estática (imagen fija o video con prácticamente sin movimiento/cortes) — poné "musicSync" y "pacing" en null, no midas ritmo de edición donde no hay edición.` : ""}
+
+Además, para SNDBX incluí en "scores" el campo "styleRealism": un número de 0 a 100 donde 0 = hiperrealista/fotográfico y 100 = full caricatura/estilizado sin intento de realismo. Es descriptivo, no es "bueno" ni "malo" en sí mismo — pero en "metricTips" o en el resumen comentá si ese nivel de estilización parece una decisión a propósito o un problema de ejecución (ej. un intento de foto-realismo que no llega, vs. una estilización consciente y lograda).` : ""}
 
 Analizá ${isGraphic ? "la imagen provista (pieza gráfica única)" : "las imágenes (frames clave extraídos del video)"} y los datos técnicos, y devolvé SOLO un objeto JSON válido, sin texto antes ni después:
 
@@ -835,7 +895,7 @@ Analizá ${isGraphic ? "la imagen provista (pieza gráfica única)" : "las imág
     "emotionalEngagement": <0-100>, "persuasion": <0-100 o null si es SNDBX>, "strategicFit": <0-100>,
     ${isGraphic
       ? `"composition": <0-100>, "colorType": <0-100>, "craftQuality": <0-100>`
-      : `"craftQuality": <0-100>, "musicSync": <0-100>, "pacing": <0-100>`}
+      : `"craftQuality": <0-100>, "musicSync": <0-100 o null>, "pacing": <0-100 o null>`}${isSandbox ? `, "styleRealism": <0-100>` : ""}
   },
   "overallIndex": <0-100>,
   "summary": "<2-3 frases en español rioplatense, directo, sin adular>",
@@ -843,12 +903,17 @@ Analizá ${isGraphic ? "la imagen provista (pieza gráfica única)" : "las imág
     "<metricKey de cualquier score por debajo de 60>": "<acción concreta y específica para mejorar esa métrica en esta pieza, 1 frase>"
   },
   "advice": [
-    {"priority": "prioritario", "area": "${isGraphic ? "composicion|creatividad|habilidad|tecnica_visual" : "edición|creatividad|habilidad|tecnica_visual"}", "text": "<problema concreto + qué hacer, tono directo tipo 'esto está mal, arreglalo así' — sin vueltas, lenguaje simple y coloquial argentino>"},
-    {"priority": "puede_zafar", "area": "...", "text": "<lo mismo pero para cosas que no rompen la pieza>"}
+    {"priority": "prioritario", "area": "${isGraphic ? "composicion|creatividad|habilidad|tecnica_visual" : "edición|creatividad|habilidad|tecnica_visual"}", "text": "<problema concreto + qué hacer, tono directo tipo 'esto está mal, arreglalo así' — sin vueltas, lenguaje simple y coloquial argentino>"${!isGraphic ? `, "t": <segundo exacto si el problema es puntual en un momento del video, o null si es un problema general de toda la pieza>` : ""}},
+    {"priority": "puede_zafar", "area": "...", "text": "<lo mismo pero para cosas que no rompen la pieza>"${!isGraphic ? `, "t": <segundo o null>` : ""}}
   ],
   ${!isGraphic ? `"retentionCurve": [{"t": 0, "retention": 100}, {"t": <s>, "retention": <0-100>}, ...],
   "retentionDrops": [{"t": <s>, "reason": "<causa concreta>"}],
   "musicNotes": "<1-2 frases sobre música y sync, o omitir si no hay datos>",` : ""}
+  ${hasAiTag ? `"promptImprovement": {
+    "model_suggestion": "<qué modelo/plataforma conviene para esto: Nano Banana, Soul, Higgsfield Cinema Studio, Kling, Seedance, etc.>",
+    "improved_prompt": "<un prompt mejorado en inglés, listo para pegar, que corrija lo que está flojo en esta pieza — específico, no genérico>",
+    "notes": "<1-2 frases explicando qué cambiaste del enfoque original y por qué>"
+  },` : ""}
   "pieceType": "<'showreel'|'ad'|'social'|'presentation'|'internal'|'sandbox'|'graphic'>"
 }
 
@@ -857,6 +922,8 @@ Analizá ${isGraphic ? "la imagen provista (pieza gráfica única)" : "las imág
 ${!isGraphic ? `Curva de retención: puntos cada 2-4s, realista tipo analytics de la plataforma detectada (te paso el benchmark en los datos técnicos). Ajustá la curva al benchmark de la plataforma — un video de 15s para Instagram Feed no se evalúa igual que un Reel de 30s ni un video de YouTube de 3min. Un hook débil en Reel/TikTok drop 100→45; en Feed drop 100→65; en YouTube drop 100→75.
 
 Considerá el aspect ratio en tu evaluación: un video vertical se está mirando en celular (probablemente sin sonido inicialmente), un video landscape puede ser desktop/TV. Si es 4:5 o 9:16 y no tiene texto/gráfica clara sin audio, marcá riesgo. Si es 21:9 esperá calidad cinematográfica alta.` : `Para gráfica, tomá en cuenta jerarquía visual, contraste, legibilidad del texto (si hay), calidad de la imagen/render, uso del espacio negativo, coherencia del sistema visual, y la relación entre elementos. Si es un post de feed, ¿funciona a tamaño pequeño en el scroll? Si es un poster, ¿la jerarquía dirige el ojo bien?`}
+
+${hasAiTag ? `Esta pieza tiene el tag "IA Generativa" — es una pieza generada con IA, no filmada/diseñada tradicionalmente. Por eso te pido también "promptImprovement": pensá qué prompt habría producido un resultado mejor dado lo que ves de flojo en la pieza actual.` : ""}
 
 Los tags que Matt/Juli le pusieron a esta pieza (útiles para entender el contexto): ${tagsInPrompt}
 
@@ -888,6 +955,9 @@ Sé exigente. No infles scores.`;
         }
       }
 
+      const sourceEntry = versioningOf ? entries.find(e => e.id === versioningOf) : null;
+      const sourceWasDraft = !!sourceEntry?.draftOnly;
+
       const entry = {
         id: `entry_${Date.now()}`,
         title, category, notes,
@@ -899,7 +969,8 @@ Sé exigente. No infles scores.`;
         author: currentUser,
         format: fmt || null,
         videoUrl,
-        preflightOnly: preflightMode || false,
+        preflightOnly: isPreflightRun,
+        draftOnly: isDraft,
         versionOf: versioningOf || null,
         technical: pieceType === "video" ? {
           bpm: audio?.bpm, syncRatio, cutCount: cuts?.cutTimes?.length,
@@ -916,8 +987,13 @@ Sé exigente. No infles scores.`;
       setActiveId(entry.id);
       setView("detail");
       resetForm();
-      setPreflightMode(false);
+      setAnalysisMode("completo");
       setVersioningOf(null);
+
+      // Si veníamos de "graduar" un draft a algo más completo, preguntamos qué hacer con el draft viejo
+      if (sourceWasDraft && !isDraft) {
+        setUpgradeChoice({ newId: entry.id, oldId: sourceEntry.id, oldTitle: sourceEntry.title });
+      }
     } catch (e) {
       setError(e.message || "No se pudo completar el análisis.");
       setWarnings(runWarnings);
@@ -1020,6 +1096,20 @@ Sé exigente. No infles scores.`;
     } catch (e) {
       alert("No se pudo guardar el cambio: " + e.message);
     }
+  };
+
+  const resolveUpgradeReplace = async () => {
+    if (!upgradeChoice) return;
+    const { newId, oldId } = upgradeChoice;
+    try { await storage.delete(`entry:${oldId}`); } catch {}
+    await updateEntry(newId, { versionOf: null });
+    setEntries(prev => prev.filter(e => e.id !== oldId));
+    setUpgradeChoice(null);
+  };
+
+  const resolveUpgradeKeep = () => {
+    // No hace falta tocar nada — versionOf ya apunta al draft, queda como "versión anterior"
+    setUpgradeChoice(null);
   };
 
   // ---------- USER SELECT SCREEN ----------
@@ -1230,7 +1320,7 @@ Sé exigente. No infles scores.`;
                         {e.thumb ? <img src={e.thumb} alt="" style={{ width: 76, height: 76, objectFit: "cover", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }} />
                           : <div style={{ width: 76, height: 76, background: SURFACE_2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginLeft: selectionMode ? 24 : 0 }}><Film size={22} color={TEXT_DIM} /></div>}
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}{e.versionOf && <span style={{ fontSize: 10, opacity: 0.6, marginLeft: 6, fontFamily: FONT_MONO, color: OK }}>v2+</span>}</div>
+                          <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}{e.versionOf && <span style={{ fontSize: 10, opacity: 0.6, marginLeft: 6, fontFamily: FONT_MONO, color: OK }}>v2+</span>}{e.draftOnly && <span style={{ fontSize: 9, marginLeft: 6, fontFamily: FONT_MONO, color: OK, border: `1px solid ${OK}`, padding: "1px 5px" }}>DRAFT</span>}</div>
                           <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginTop: 4 }}>
                             <span style={{ color: categoryColor(e.category) }}>{e.category}</span>
                             {e.duration ? ` · ${Math.round(e.duration)}s` : ""}
@@ -1302,27 +1392,46 @@ Sé exigente. No infles scores.`;
                   })}
                 </div>
 
-                {/* Toggle Pre-flight vs Análisis completo */}
-                <div style={{ display: "flex", gap: 0, marginBottom: 22, border: `1px solid ${BORDER}` }}>
+                {/* Toggle 3 vías: Completo / Draft / Pre-flight */}
+                <div style={{ display: "flex", gap: 0, marginBottom: 10, border: `1px solid ${BORDER}` }}>
                   <button
-                    onClick={() => setPreflightMode(false)}
+                    onClick={() => setAnalysisMode("completo")}
                     className="fz-tab"
-                    style={{ flex: 1, borderColor: "transparent", background: !preflightMode ? SURFACE_2 : "transparent", color: !preflightMode ? TEXT : TEXT_DIM, borderRight: `1px solid ${BORDER}` }}
+                    style={{ flex: 1, borderColor: "transparent", background: analysisMode === "completo" ? SURFACE_2 : "transparent", color: analysisMode === "completo" ? TEXT : TEXT_DIM, borderRight: `1px solid ${BORDER}` }}
                   >
-                    Análisis completo
+                    Completo
                   </button>
                   <button
-                    onClick={() => setPreflightMode(true)}
+                    onClick={() => setAnalysisMode("draft")}
                     className="fz-tab"
-                    style={{ flex: 1, borderColor: "transparent", background: preflightMode ? SURFACE_2 : "transparent", color: preflightMode ? WARN : TEXT_DIM }}
+                    style={{ flex: 1, borderColor: "transparent", background: analysisMode === "draft" ? SURFACE_2 : "transparent", color: analysisMode === "draft" ? OK : TEXT_DIM, borderRight: `1px solid ${BORDER}` }}
+                    title="Análisis completo pero liviano — para iterar rápido"
+                  >
+                    Draft
+                  </button>
+                  <button
+                    onClick={() => setAnalysisMode("preflight")}
+                    className="fz-tab"
+                    style={{ flex: 1, borderColor: "transparent", background: analysisMode === "preflight" ? SURFACE_2 : "transparent", color: analysisMode === "preflight" ? WARN : TEXT_DIM }}
                     title="Rápido: solo veredicto GO / REVISAR / NO"
                   >
                     <Zap size={13} /> Pre-flight
                   </button>
                 </div>
-                {preflightMode && (
-                  <div style={{ marginTop: -14, marginBottom: 22, fontSize: 11, opacity: 0.55, lineHeight: 1.4 }}>
-                    Modo rápido: solo veredicto <strong style={{ color: OK }}>GO</strong> / <strong style={{ color: WARN }}>REVISAR</strong> / <strong style={{ color: ACCENT }}>NO PUBLICAR</strong>. Salta el análisis de audio y cortes, gasta menos crédito.
+                {analysisMode === "preflight" && (
+                  <div style={{ marginBottom: 22, fontSize: 11, opacity: 0.55, lineHeight: 1.4 }}>
+                    Modo rápido: solo veredicto <strong style={{ color: OK }}>GO</strong> / <strong style={{ color: WARN }}>REVISAR</strong> / <strong style={{ color: ACCENT }}>NO PUBLICAR</strong>. Salta audio y cortes, gasta menos crédito.
+                  </div>
+                )}
+                {analysisMode === "draft" && (
+                  <div style={{ marginBottom: 22, fontSize: 11, opacity: 0.55, lineHeight: 1.4 }}>
+                    Análisis completo (scores + consejos) pero con menos frames — para iterar mientras seguís editando, sin gastar como si fuera la versión final.
+                  </div>
+                )}
+                {analysisMode === "completo" && tags.some(t => t.value === "IA Generativa") && (
+                  <div style={{ marginBottom: 22, padding: "10px 12px", background: `${OK}12`, border: `1px solid ${OK}60`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 12 }}>
+                    <span>Esta pieza es <strong>IA Generativa</strong> — ¿probamos <strong style={{ color: OK }}>Draft</strong> primero para iterar más barato?</span>
+                    <button onClick={() => setAnalysisMode("draft")} style={{ background: OK, color: "#000", border: "none", padding: "6px 10px", fontSize: 11, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>Usar Draft</button>
                   </div>
                 )}
 
@@ -1508,15 +1617,58 @@ Sé exigente. No infles scores.`;
             onOpenEntry={(id) => { setActiveId(id); setView("detail"); setCompareId(null); }}
           />
         )}
-
-        {view === "compare" && active && compareId && (
-          <CompareView
-            newer={active}
-            older={entries.find(e => e.id === compareId)}
-            onBack={() => { setView("detail"); setCompareId(null); }}
-          />
-        )}
       </main>
+
+      {/* MODAL: qué hacer con el draft al graduarlo a análisis completo/preflight */}
+      {upgradeChoice && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+          <div className="fz-card" style={{ maxWidth: 440, width: "100%", padding: 26 }}>
+            <div className="fz-eyebrow" style={{ fontSize: 11, color: OK, marginBottom: 8 }}>DRAFT GRADUADO</div>
+            <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 10, fontFamily: FONT_DISPLAY }}>
+              ¿Qué hacemos con "{upgradeChoice.oldTitle}"?
+            </div>
+            <div style={{ fontSize: 13, opacity: 0.7, lineHeight: 1.5, marginBottom: 20 }}>
+              Ya tenés el análisis completo de la versión final. El draft anterior puede quedar
+              como referencia para comparar, o podés borrarlo si ya no lo necesitás.
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <button className="fz-btn" onClick={resolveUpgradeKeep} style={{ justifyContent: "center" }}>
+                Guardar como versión anterior
+              </button>
+              <button className="fz-btn-ghost fz-btn" onClick={resolveUpgradeReplace} style={{ justifyContent: "center" }}>
+                Reemplazar — borrar el draft
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Barra de marcadores tipo "capítulos de YouTube" debajo del video —
+// junta puntos de fuga + consejos con timestamp, click salta el player a ese segundo.
+function MarkerBar({ duration, markers, onSeek }) {
+  const clean = (markers || []).filter(m => m.t != null && duration > 0);
+  if (!clean.length) return null;
+  return (
+    <div style={{ marginTop: 4 }}>
+      <div style={{ position: "relative", height: 8, background: BORDER, marginBottom: 6 }}>
+        {clean.map((m, i) => (
+          <button
+            key={i}
+            onClick={() => onSeek(m.t)}
+            title={`${m.t}s — ${m.label}`}
+            style={{
+              position: "absolute", top: -2, left: `${Math.min(98, (m.t / duration) * 100)}%`,
+              width: 4, height: 12, background: m.color, border: "none", cursor: "pointer", padding: 0,
+            }}
+          />
+        ))}
+      </div>
+      <div className="fz-eyebrow" style={{ fontSize: 9, opacity: 0.4 }}>
+        {clean.length} punto{clean.length !== 1 ? "s" : ""} marcado{clean.length !== 1 ? "s" : ""} — click en el video o en un consejo para saltar ahí
+      </div>
     </div>
   );
 }
@@ -1582,6 +1734,14 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
   const [editNotes, setEditNotes] = useState(active.notes || "");
   const [editTags, setEditTags] = useState(active.tags || []);
   const [saving, setSaving] = useState(false);
+  const videoRef = useRef(null);
+
+  const seekTo = (t) => {
+    if (t == null || !videoRef.current) return;
+    videoRef.current.currentTime = Math.max(t - 0.15, 0);
+    videoRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    videoRef.current.play().catch(() => {});
+  };
 
   useEffect(() => {
     // Si cambia la pieza activa, resetear el form de edición
@@ -1618,6 +1778,7 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
   const t = active.technical;
   const isGraphic = active.pieceType === "graphic" || active.mode === "graphic";
   const isPreflight = !!active.preflightOnly;
+  const isDraftEntry = !!active.draftOnly;
   const previousVersion = active.versionOf ? entries.find(e => e.id === active.versionOf) : null;
   const avgRetention = active.retentionCurve?.length
     ? Math.round(active.retentionCurve.reduce((a, b) => a + b.retention, 0) / active.retentionCurve.length)
@@ -1678,6 +1839,7 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
               <div style={{ fontSize: 11, opacity: 0.55, fontWeight: 700, letterSpacing: "0.05em" }}>
                 <span style={{ color: catColor }}>{active.category}</span> · {isGraphic ? "Gráfica" : "Video"} · por {active.author || "?"}
                 {isPreflight && <span style={{ marginLeft: 8, color: WARN, fontFamily: FONT_MONO }}>· PRE-FLIGHT</span>}
+                {isDraftEntry && <span style={{ marginLeft: 8, color: OK, fontFamily: FONT_MONO }}>· DRAFT</span>}
                 {previousVersion && <span style={{ marginLeft: 8, color: OK, fontFamily: FONT_MONO }}>· NUEVA VERSIÓN</span>}
               </div>
               <div className="fz-num" style={{ fontSize: 32, fontWeight: 700, wordBreak: "break-word", fontFamily: FONT_DISPLAY, letterSpacing: "-0.01em" }}>{active.title}</div>
@@ -1750,8 +1912,18 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
 
       {/* VIDEO PLAYER (solo video) */}
       {!isGraphic && active.videoUrl && (
-        <div style={{ marginTop: 16, background: "#000" }}>
-          <video src={active.videoUrl} controls playsInline style={{ width: "100%", maxHeight: 460, display: "block" }} />
+        <div style={{ marginTop: 16 }}>
+          <div style={{ background: "#000" }}>
+            <video ref={videoRef} src={active.videoUrl} controls playsInline style={{ width: "100%", maxHeight: 460, display: "block" }} />
+          </div>
+          <MarkerBar
+            duration={active.duration}
+            markers={[
+              ...(active.retentionDrops || []).map(d => ({ t: d.t, label: d.reason, color: ACCENT })),
+              ...(active.advice || []).filter(a => a.t != null).map(a => ({ t: a.t, label: a.text, color: a.priority === "prioritario" ? ACCENT : WARN })),
+            ]}
+            onSeek={seekTo}
+          />
         </div>
       )}
 
@@ -1870,10 +2042,11 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
         <div style={{ marginTop: 20 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.1em", opacity: 0.55, marginBottom: 8 }}>PUNTOS DE FUGA</div>
           {active.retentionDrops.map((d, i) => (
-            <div key={i} className="fz-card" style={{ padding: 12, marginBottom: 6, display: "flex", gap: 12, alignItems: "flex-start" }}>
-              <div style={{ background: ACCENT, color: "#fff", padding: "4px 10px", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{d.t}s</div>
+            <button key={i} onClick={() => seekTo(d.t)} className="fz-card"
+              style={{ padding: 12, marginBottom: 6, display: "flex", gap: 12, alignItems: "flex-start", width: "100%", textAlign: "left", cursor: active.videoUrl ? "pointer" : "default", color: TEXT }}>
+              <div className="fz-num" style={{ background: ACCENT, color: "#fff", padding: "4px 10px", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{d.t}s</div>
               <div style={{ fontSize: 13, lineHeight: 1.4 }}>{d.reason}</div>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -1928,6 +2101,29 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
             );
           })}
         </div>
+
+        {/* REALISMO ↔ ESTILIZACIÓN — solo SNDBX, es descriptivo, no bueno/malo */}
+        {isSandbox && active.scores?.styleRealism != null && (
+          <div style={{ marginTop: 22, padding: 16, border: `1px solid ${CATEGORY_COLORS["Sandbox"]}50`, background: `${CATEGORY_COLORS["Sandbox"]}0A` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+              <span className="fz-eyebrow" style={{ fontSize: 11, color: CATEGORY_COLORS["Sandbox"] }}>REALISMO ↔ ESTILIZACIÓN</span>
+              <span className="fz-num" style={{ color: CATEGORY_COLORS["Sandbox"], fontSize: 18 }}>{active.scores.styleRealism}</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ fontSize: 10, opacity: 0.5, whiteSpace: "nowrap" }}>Hiperrealista</span>
+              <SegmentBar value={active.scores.styleRealism} segments={26} height={7} color={CATEGORY_COLORS["Sandbox"]} />
+              <span style={{ fontSize: 10, opacity: 0.5, whiteSpace: "nowrap" }}>Caricatura</span>
+            </div>
+            <div style={{ fontSize: 10, opacity: 0.45, marginTop: 8 }}>
+              Es descriptivo, no un score de calidad — mide dónde se para la pieza en ese eje, no si eso está bien o mal.
+            </div>
+            {active.metricTips?.styleRealism && (
+              <div style={{ marginTop: 10, padding: "8px 10px", background: `${CATEGORY_COLORS["Sandbox"]}15`, borderLeft: `2px solid ${CATEGORY_COLORS["Sandbox"]}`, fontSize: 11.5, lineHeight: 1.5 }}>
+                💡 {active.metricTips.styleRealism}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* AUDIO SCRUBBER */}
@@ -1947,8 +2143,16 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
                 </div>
                 {prioritario.map((a, i) => (
                   <div key={i} className="fz-card" style={{ padding: 12, marginBottom: 8, borderLeft: `3px solid ${ACCENT}` }}>
-                    <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase", marginBottom: 4 }}>
-                      {ADVICE_AREA_LABEL[a.area] || a.area}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                      <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase" }}>
+                        {ADVICE_AREA_LABEL[a.area] || a.area}
+                      </div>
+                      {a.t != null && !isGraphic && (
+                        <button onClick={() => seekTo(a.t)} className="fz-num"
+                          style={{ background: `${ACCENT}20`, border: `1px solid ${ACCENT}`, color: ACCENT, fontSize: 10, padding: "2px 8px", cursor: active.videoUrl ? "pointer" : "default" }}>
+                          ▶ {a.t}s
+                        </button>
+                      )}
                     </div>
                     <div style={{ fontSize: 13, lineHeight: 1.5 }}>{a.text}</div>
                   </div>
@@ -1962,8 +2166,16 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
                 </div>
                 {puedeZafar.map((a, i) => (
                   <div key={i} className="fz-card" style={{ padding: 12, marginBottom: 8, borderLeft: `3px solid ${WARN}` }}>
-                    <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase", marginBottom: 4 }}>
-                      {ADVICE_AREA_LABEL[a.area] || a.area}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                      <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", opacity: 0.5, textTransform: "uppercase" }}>
+                        {ADVICE_AREA_LABEL[a.area] || a.area}
+                      </div>
+                      {a.t != null && !isGraphic && (
+                        <button onClick={() => seekTo(a.t)} className="fz-num"
+                          style={{ background: `${WARN}20`, border: `1px solid ${WARN}`, color: WARN, fontSize: 10, padding: "2px 8px", cursor: active.videoUrl ? "pointer" : "default" }}>
+                          ▶ {a.t}s
+                        </button>
+                      )}
                     </div>
                     <div style={{ fontSize: 13, lineHeight: 1.5 }}>{a.text}</div>
                   </div>
@@ -1971,6 +2183,43 @@ function DetailView({ active, entries, deleteEntry, updateEntry, tagRegistry, on
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* CÓMO MEJORAR EL PROMPT — piezas con tag IA Generativa */}
+      {active.promptImprovement && (
+        <div style={{ marginTop: 28, padding: 22, background: SURFACE_2, border: `1px solid ${BORDER}` }}>
+          <div className="fz-eyebrow" style={{ fontSize: 11, opacity: 0.55, marginBottom: 4 }}>CÓMO MEJORAR EL PROMPT</div>
+          <div style={{ fontSize: 12, opacity: 0.5, marginBottom: 16 }}>Para volver a generar esta pieza con un resultado más sólido.</div>
+
+          {active.promptImprovement.model_suggestion && (
+            <div style={{ marginBottom: 14 }}>
+              <span className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginRight: 8 }}>MODELO SUGERIDO</span>
+              <span style={{ fontSize: 13, fontWeight: 700 }}>{active.promptImprovement.model_suggestion}</span>
+            </div>
+          )}
+
+          {active.promptImprovement.improved_prompt && (
+            <div style={{ marginBottom: 14 }}>
+              <div className="fz-eyebrow" style={{ fontSize: 10, opacity: 0.55, marginBottom: 8 }}>PROMPT MEJORADO</div>
+              <div style={{ position: "relative" }}>
+                <div style={{ background: BG, border: `1px solid ${BORDER}`, padding: 14, fontFamily: FONT_MONO, fontSize: 12.5, lineHeight: 1.6, color: TEXT, paddingRight: 90 }}>
+                  {active.promptImprovement.improved_prompt}
+                </div>
+                <button
+                  onClick={() => navigator.clipboard?.writeText(active.promptImprovement.improved_prompt)}
+                  className="fz-btn-ghost fz-btn"
+                  style={{ position: "absolute", top: 10, right: 10, padding: "6px 10px", fontSize: 10 }}
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {active.promptImprovement.notes && (
+            <div style={{ fontSize: 13, lineHeight: 1.5, opacity: 0.8 }}>{active.promptImprovement.notes}</div>
+          )}
         </div>
       )}
 
