@@ -76,16 +76,25 @@ export const storage = {
     return { keys: (data || []).map((r) => r.key) };
   },
 
-  // Sube el video original al bucket "videos" y devuelve la URL pública,
-  // para que el player y el scrubber de audio funcionen en la vista de resultados.
+  // Sube el video original al bucket "videos" y devuelve la URL pública.
+  // Si ya existe un archivo con el mismo nombre, lo sobreescribe (upsert: true).
   async uploadVideo(path, file) {
     checkClient();
     const { error } = await client.storage.from("videos").upload(path, file, {
       cacheControl: "3600",
-      upsert: false,
+      upsert: true,
       contentType: file.type || "video/mp4",
     });
-    if (error) throw error;
+    if (error) {
+      // Mensaje más descriptivo según el tipo de error
+      if (error.message?.includes("Bucket not found")) {
+        throw new Error("El bucket 'videos' no existe en Supabase Storage — crealo en supabase.com → Storage → New bucket → 'videos' → Public: SÍ");
+      }
+      if (error.message?.includes("new row violates") || error.message?.includes("policy")) {
+        throw new Error("Supabase Storage no tiene permisos de upload — andá al SQL Editor y corré: create policy \"allow uploads\" on storage.objects for insert with check (bucket_id = 'videos');");
+      }
+      throw new Error(error.message || "Error desconocido al subir el video");
+    }
     const { data } = client.storage.from("videos").getPublicUrl(path);
     return data.publicUrl;
   },

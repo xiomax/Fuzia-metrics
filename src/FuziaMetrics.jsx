@@ -943,15 +943,27 @@ Sé exigente. No infles scores.`;
       if (!parsed) throw new Error("No se pudo parsear la respuesta de Claude");
 
       // Subir el video original a Supabase Storage para poder reproducirlo
-      // en la vista de resultados (player + scrubber de audio). Si falla,
-      // seguimos igual — la pieza queda sin video jugable pero con el análisis completo.
+      // en la vista de resultados (player + scrubber de audio).
       let videoUrl = null;
       if (pieceType === "video" && videoFile) {
         setProgress({ step: "Guardando el video para reproducción…", pct: 0.95 });
         try {
           videoUrl = await storage.uploadVideo(`video_${Date.now()}_${videoFile.name}`, videoFile);
         } catch (e) {
-          runWarnings.push("No se pudo guardar el video para reproducirlo después (el análisis sí quedó completo).");
+          // Si el upload a Supabase Storage falla (bucket no existe, policies mal, etc.),
+          // guardamos el video como base64 dataURL en el entry — pesa más en la DB pero al
+          // menos el player funciona. Solo para videos < 10MB para no romper Supabase entries.
+          const errMsg = e?.message || String(e);
+          console.error("Upload video a Storage falló:", errMsg);
+          runWarnings.push(`Video storage: ${errMsg}. ${videoFile.size < 10 * 1024 * 1024 ? "Se guardó una copia local — el player va a funcionar igual." : "El video es muy pesado para guardarlo como fallback — el player no va a estar disponible."}`);
+          
+          if (videoFile.size < 10 * 1024 * 1024) {
+            // Fallback: guardar como data URL
+            try {
+              const b64 = await fileToBase64(videoFile);
+              videoUrl = `data:${videoFile.type || "video/mp4"};base64,${b64}`;
+            } catch { /* si ni esto funciona, videoUrl queda null */ }
+          }
         }
       }
 
